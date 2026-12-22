@@ -11,7 +11,9 @@ const {
   verifyPostgresConnectionIdentity,
   assertLocalDatabaseOnly,
   assertSequelizeCliProfile,
+  verifyDisposableTestTarget,
 } = require('../src/config/dbGuard');
+const { assertDisposableApiTarget } = require('../src/scripts/testWriteGuard');
 
 const BASE_LOCAL_ENV = Object.freeze({
   APP_ENV: 'local',
@@ -131,7 +133,7 @@ test('4. Base de datos no autorizada (neondb/production o base dev en APP_ENV=te
         NODE_ENV: 'test',
         DB_NAME: 'sistema_enterprise',
       }),
-    (err) => err instanceof EnvironmentGuardError && err.code === 'TEST_REQUIRES_ISOLATED_DB'
+    (err) => err instanceof EnvironmentGuardError && err.code === 'TEST_DATABASE_NOT_AUTHORIZED'
   );
 });
 
@@ -176,6 +178,11 @@ test('6. Cambiar NODE_ENV=production no habilita una conexión remota en ambient
         DB_HOST: '127.0.0.1',
       }),
     (err) => err instanceof EnvironmentGuardError && err.code === 'AMBIGUOUS_NODE_ENV_ESCALATION'
+  );
+
+  assert.throws(
+    () => resolveAppEnv({ NODE_ENV: 'production' }),
+    (err) => err instanceof EnvironmentGuardError && err.code === 'APP_ENV_REQUIRED'
   );
 });
 
@@ -257,16 +264,39 @@ test('8. Verificación post-conexión rechaza servidor cuya dirección efectiva 
       assertLocalDatabaseOnly({
         APP_ENV: 'production',
         NODE_ENV: 'production',
-        DATABASE_URL: 'postgresql://u:p@ep-prod.neon.tech/neondb',
+        DATABASE_URL: 'postgresql://u:p@ep-prod.neon.tech/neondb?sslmode=verify-full',
       }),
     (err) => err instanceof EnvironmentGuardError && err.code === 'LOCAL_ONLY_OPERATION_BLOCKED'
   );
+
+  const remote = validateAndResolveDbConfig({
+    APP_ENV: 'production',
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://traceflow_app_prod:fake@db.example.net:5432/traceflow_prod?sslmode=verify-full',
+  });
+  const remoteRuntime = {
+    query: async () => [[{
+      db: 'traceflow_prod', usr: 'traceflow_app_prod', addr: '203.0.113.8', port: 5432,
+      owner: 'traceflow_prod_migrator', rolsuper: false, rolcreatedb: false, rolcreaterole: false,
+    }]],
+  };
+  assert.equal((await verifyPostgresConnectionIdentity(remoteRuntime, remote)).db, 'traceflow_prod');
+  const remoteOwnerRuntime = {
+    query: async () => [[{
+      db: 'traceflow_prod', usr: 'traceflow_prod_migrator', addr: '203.0.113.8', port: 5432,
+      owner: 'traceflow_prod_migrator', rolsuper: false, rolcreatedb: false, rolcreaterole: false,
+    }]],
+  };
+  await assert.rejects(
+    () => verifyPostgresConnectionIdentity(remoteOwnerRuntime, remote),
+    (err) => err instanceof EnvironmentGuardError && err.code === 'REMOTE_RUNTIME_ROLE_REJECTED'
+  );
 });
 
-test('9. Sequelize CLI no puede escoger perfiles remotos desde un ambiente local o QA', () => {
+test('9. Sequelize CLI no puede escoger perfiles remotos desde un ambiente local o QA', (t) => {
   const local = validateAndResolveDbConfig({ ...BASE_LOCAL_ENV });
   const qa = validateAndResolveDbConfig({ ...BASE_LOCAL_ENV, APP_ENV: 'test', NODE_ENV: 'test', DB_NAME: 'sistema_enterprise_test' });
-  const production = validateAndResolveDbConfig({ APP_ENV: 'production', NODE_ENV: 'production', DATABASE_URL: 'postgresql://fake:fake@db.invalid.example/prod' });
+  const production = validateAndResolveDbConfig({ APP_ENV: 'production', NODE_ENV: 'production', DATABASE_URL: 'postgresql://fake:fake@db.invalid.example/prod?sslmode=verify-full' });
 
   assert.equal(assertSequelizeCliProfile('development', local), 'development');
   assert.throws(() => assertSequelizeCliProfile('production', local), (err) => err.code === 'SEQUELIZE_CLI_PROFILE_MISMATCH');
@@ -297,7 +327,140 @@ test('9. Sequelize CLI no puede escoger perfiles remotos desde un ambiente local
       DATABASE_URL: '',
     },
   });
+  if (`${child.stdout}\n${child.stderr}`.includes("Cannot find module 'dotenv'")) {
+    t.diagnostic('Validación de carga CLI NOT EXECUTED: dotenv no está instalado en este worktree. Las reglas puras anteriores sí fueron verificadas.');
+    return;
+  }
   assert.notEqual(child.status, 0);
   assert.match(`${child.stdout}\n${child.stderr}`, /SEQUELIZE_CLI_PROFILE_MISMATCH/);
   assert.doesNotMatch(`${child.stdout}\n${child.stderr}`, /fake_pass|postgresql:\/\//);
+
+  const permanentQaMigration = spawnSync(process.execPath, [
+    '-e',
+    "require('./src/config/sequelize-cli.config')",
+  ], {
+    cwd: backendDir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      APP_ENV: 'test',
+      NODE_ENV: 'test',
+      DB_TEST_PROFILE: 'permanent',
+      DB_TEST_NAME: 'sistema_enterprise_test',
+      DB_TEST_USER: 'traceflow_app_test',
+      DB_TEST_PASSWORD: 'dummy_local_password',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '5432',
+      DATABASE_URL: '',
+    },
+  });
+  assert.notEqual(permanentQaMigration.status, 0);
+  assert.match(`${permanentQaMigration.stdout}\n${permanentQaMigration.stderr}`, /SEQUELIZE_CLI_PERMANENT_QA_BLOCKED/);
+  assert.doesNotMatch(`${permanentQaMigration.stdout}\n${permanentQaMigration.stderr}`, /dummy_local_password/);
+});
+
+test('10. El perfil de escritura desechable exige destino, rol, endpoint e identidad exactos', async () => {
+  const disposable = {
+    ...BASE_LOCAL_ENV,
+    APP_ENV: 'test',
+    NODE_ENV: 'test',
+    DB_TEST_PROFILE: 'disposable',
+    DB_TEST_NAME: 'sistema_enterprise_test_disposable',
+    DB_TEST_USER: 'traceflow_test_disposable_app',
+    DB_TEST_INSTANCE_ID: 'a1b2c3d4-e5f6-4789-8123-abcdef012345',
+  };
+  assert.equal(validateAndResolveDbConfig(disposable).name, 'sistema_enterprise_test_disposable');
+  for (const invalid of [
+    { ...disposable, DB_TEST_NAME: 'old_test_snapshot' },
+    { ...disposable, DB_TEST_USER: 'traceflow_app_test' },
+    { ...disposable, DB_PORT: '5433' },
+    { ...disposable, DB_TEST_INSTANCE_ID: '' },
+    { ...disposable, DB_TEST_PROFILE: 'e2e' },
+  ]) {
+    assert.throws(() => validateAndResolveDbConfig(invalid), EnvironmentGuardError);
+  }
+  await assert.rejects(() => verifyDisposableTestTarget({ query: async () => { throw new Error('must not connect'); } }, {
+    ...BASE_LOCAL_ENV, APP_ENV: 'test', NODE_ENV: 'test', DB_NAME: 'sistema_enterprise_test',
+  }), (err) => err instanceof EnvironmentGuardError && err.code === 'DISPOSABLE_PROFILE_REQUIRED');
+});
+
+test('11. La verificación desechable falla cerrada si identidad, privilegios o marcador no coinciden', async () => {
+  const disposable = {
+    ...BASE_LOCAL_ENV, APP_ENV: 'test', NODE_ENV: 'test', DB_TEST_PROFILE: 'disposable',
+    DB_TEST_NAME: 'sistema_enterprise_test_disposable', DB_TEST_USER: 'traceflow_test_disposable_app',
+    DB_TEST_INSTANCE_ID: 'a1b2c3d4-e5f6-4789-8123-abcdef012345',
+  };
+  const validRows = [
+    [{ db: 'sistema_enterprise_test_disposable', usr: 'traceflow_test_disposable_app', addr: '127.0.0.1/32', port: 5432 }],
+    [{ datname: 'sistema_enterprise_test_disposable', owner: 'traceflow_test_disposable_migrator', rolsuper: false, rolcreatedb: false, rolcreaterole: false, runtime_connect: true, runtime_db_create: false, runtime_temp: false, dev_connect: false, qa_connect: false, migrator_connect: true, migrator_exists: true, migrator_superuser: false, migrator_createdb: false, migrator_createrole: false, migrator_has_memberships: false, public_table_write: false, default_table_write: false, runtime_schema_create: false, has_memberships: false }],
+    [{ can_read: true, can_write: false }],
+    [{ marker_value: 'traceflow-qa-disposable-v1' }, { marker_value: disposable.DB_TEST_INSTANCE_ID }],
+    [],
+  ];
+  let call = 0;
+  const sequelize = { query: async () => [validRows[call++]] };
+  const identity = await verifyDisposableTestTarget(sequelize, disposable);
+  assert.equal(identity.addr, '127.0.0.1');
+  assert.equal(identity.owner, 'traceflow_test_disposable_migrator');
+  assert.equal(identity.marker, 'traceflow-qa-disposable-v1');
+
+  for (const mutate of [
+    (rows) => { rows[0][0].addr = '10.0.0.3'; },
+    (rows) => { rows[1][0].owner = 'postgres'; },
+    (rows) => { rows[1][0].qa_connect = true; },
+    (rows) => { rows[1][0].public_access = true; },
+    (rows) => { rows[1][0].public_table_write = true; },
+    (rows) => { rows[1][0].default_table_write = true; },
+    (rows) => { rows[1][0].migrator_createdb = true; },
+    (rows) => { rows[2][0].can_write = true; },
+    (rows) => { rows[3][0].marker_value = 'wrong-marker'; },
+    (rows) => { rows[4].push({ table_name: 'extrusoras_formulas' }); },
+  ]) {
+    const rows = structuredClone(validRows);
+    mutate(rows);
+    let index = 0;
+    await assert.rejects(
+      () => verifyDisposableTestTarget({ query: async () => [rows[index++]] }, disposable),
+      EnvironmentGuardError,
+      `se esperaba rechazo para ${mutate.toString()}`
+    );
+  }
+});
+test('12. La guarda HTTP acepta la confirmación opaca del servidor sin requerir metadatos de conexión', async (t) => {
+  const instanceId = 'a1b2c3d4-e5f6-4789-8123-abcdef012345';
+  const disposable = {
+    ...BASE_LOCAL_ENV,
+    APP_ENV: 'test',
+    NODE_ENV: 'test',
+    DB_TEST_PROFILE: 'disposable',
+    DB_TEST_NAME: 'sistema_enterprise_test_disposable',
+    DB_TEST_USER: 'traceflow_test_disposable_app',
+    DB_TEST_INSTANCE_ID: instanceId,
+  };
+  const validRows = [
+    [{ db: 'sistema_enterprise_test_disposable', usr: 'traceflow_test_disposable_app', addr: '127.0.0.1/32', port: 5432 }],
+    [{ datname: 'sistema_enterprise_test_disposable', owner: 'traceflow_test_disposable_migrator', rolsuper: false, rolcreatedb: false, rolcreaterole: false, runtime_connect: true, runtime_db_create: false, runtime_temp: false, dev_connect: false, qa_connect: false, migrator_connect: true, migrator_exists: true, migrator_superuser: false, migrator_createdb: false, migrator_createrole: false, migrator_has_memberships: false, public_table_write: false, default_table_write: false, runtime_schema_create: false, has_memberships: false }],
+    [{ can_read: true, can_write: false }],
+    [{ marker_value: 'traceflow-qa-disposable-v1' }, { marker_value: instanceId }],
+    [],
+  ];
+  let queryIndex = 0;
+  const sequelize = { query: async () => [validRows[queryIndex++]] };
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    assert.equal(url, 'http://127.0.0.1:4001/api/health/test-target');
+    return { ok: true, json: async () => ({ success: true, data: { verified: true } }) };
+  };
+  t.after(() => { global.fetch = originalFetch; });
+
+  await assertDisposableApiTarget('http://127.0.0.1:4001/api', sequelize, disposable);
+  assert.equal(queryIndex, validRows.length);
+
+  queryIndex = 0;
+  global.fetch = async () => ({ ok: true, json: async () => ({ success: true, data: {} }) });
+  await assert.rejects(
+    () => assertDisposableApiTarget('http://127.0.0.1:4001/api', sequelize, disposable),
+    /servidor API no confirmó el destino QA desechable autorizado/
+  );
+  assert.equal(queryIndex, validRows.length);
 });

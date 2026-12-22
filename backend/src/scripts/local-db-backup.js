@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const dotenv = require('dotenv');
@@ -20,7 +21,7 @@ for (const key of ['DATABASE_URL', 'REMOTE_DATABASE_URL', 'NEON_DATABASE_URL', '
 if (!fs.existsSync(migratorEnvPath)) throw new Error('Falta backend/.env.migrator.local.');
 const migrators = dotenv.parse(fs.readFileSync(migratorEnvPath));
 const pgBin = 'C:/Program Files/PostgreSQL/18/bin';
-const outputDir = path.join(ROOT, 'tmp', 'db-backups');
+const outputDir = path.join(os.homedir(), 'AppData', 'Local', 'TraceFlow', 'db-backups');
 fs.mkdirSync(outputDir, { recursive: true });
 const stamp = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit', day: '2-digit',

@@ -11,7 +11,6 @@ import UsersPage from "../modules/users/pages/UsersPage";
 import RolesPage from "../modules/roles/pages/RolesPage";
 import DashboardPage from "../modules/dashboard/pages/DashboardPage";
 import MaterialsPage from "../modules/materials/pages/MaterialsPage";
-import CategoriesPage from "../modules/materials/pages/CategoriesPage";
 import FamiliesPage from "../modules/materials/pages/FamiliesPage";
 import CodesPage from "../modules/materials/pages/CodesPage";
 import TypesPage from "../modules/materials/pages/TypesPage";
@@ -48,7 +47,7 @@ import { ExtrusionWipInventoryPage } from '../modules/extrusion/presentation/pag
 import ExtrusionScrapControlPage from '../modules/extrusion/presentation/pages/ExtrusionScrapControlPage';
 import ExtrusionShiftPage from '../modules/extrusion/presentation/pages/ExtrusionShiftPage';
 import ExtrusionReportsPage from '../modules/extrusion/presentation/pages/ExtrusionReportsPage';
-import { SuperAdminRoute, GlobalAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute } from './SuperAdminRoute';
+import { SuperAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute } from './SuperAdminRoute';
 import AdminAlmRoute from './AdminAlmRoute';
 import PermissionRoute from './PermissionRoute';
 import QrBatchManagerRoute from './QrBatchManagerRoute';
@@ -75,7 +74,6 @@ import { MaterialLotesPage } from '../modules/warehouse/presentation/pages/Mater
 import { LoteDetailsPage } from '../modules/warehouse/presentation/pages/LoteDetailsPage';
 import { MermaScrapPage } from '../modules/warehouse/presentation/pages/MermaScrapPage';
 import { ConsumptionOrdersPage } from '../modules/warehouse/presentation/pages/ConsumptionOrdersPage';
-import { AreaInventoryPage } from '../modules/warehouse/presentation/pages/AreaInventoryPage';
 import { WarehouseReportsPage } from '../modules/warehouse/presentation/pages/WarehouseReportsPage';
 import { SilosManagementPage } from '../modules/warehouse/presentation/pages/SilosManagementPage';
 import { ExtrusionPtiReceptionPage } from '../modules/warehouse/presentation/pages/ExtrusionPtiReceptionPage';
@@ -144,9 +142,9 @@ export const router = createBrowserRouter([
           {
             path: '/roles',
             element: (
-              <GlobalAdminRoute>
+              <UsersManagementRoute>
                 <RolesPage />
-              </GlobalAdminRoute>
+              </UsersManagementRoute>
             ),
           },
           {

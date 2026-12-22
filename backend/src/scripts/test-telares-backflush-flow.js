@@ -2,9 +2,11 @@
 const { Op } = require('sequelize');
 const db = require('../database/models');
 const telaresService = require('../modules/telares/telares.service');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 const consumptionOrderService = require('../modules/warehouse/consumptionOrder.service');
 
 async function runTest() {
+  await assertDisposableWriteTarget(db.sequelize);
   console.log('====================================================');
   console.log('🧪 INICIANDO PRUEBAS DE TELARES, BACKFLUSHING Y QR VIAJERO');
   console.log('====================================================\n');

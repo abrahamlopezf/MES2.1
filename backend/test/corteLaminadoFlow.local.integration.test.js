@@ -11,9 +11,10 @@ test('Corte solicita una cantidad de PTI y Laminado solo recibe custodia con QR 
   const corte = require('../src/modules/corte/corte.service');
   const laminado = require('../src/modules/laminado/laminado.service');
   const { sequelize } = models;
+  const { verifyDisposableTestTarget } = require('../src/config/dbGuard');
   const originalTransaction = sequelize.transaction;
 
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(sequelize.config.host), 'La prueba solo puede conectarse a PostgreSQL local.');
+  await verifyDisposableTestTarget(sequelize);
   sequelize.options.logging = false;
 
   try {

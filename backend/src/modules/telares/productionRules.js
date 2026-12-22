@@ -5,6 +5,7 @@ const OPERATOR_METER_TOLERANCE = 0.01;
 function normalizeStageName(stage) {
   const raw = String(stage || '').trim().toUpperCase();
   if (raw === 'ALMACÉN') return 'ALMACEN';
+  if (['LINER', 'LINER_GLOBO', 'LINER (GLOBO)', 'LINER/GLOBO', 'GLOBO (LINER)'].includes(raw)) return 'GLOBO';
   if (raw === 'VENTA DE ROLLO' || raw === 'VENTA DIRECTA') return 'VENTA';
   if (raw === 'CORTE DE BANDA' || raw === 'CORTE DE CINTA' || raw === 'CORTE DIRECTO') return 'CORTE';
   return raw;
@@ -64,6 +65,17 @@ function normalizeProductionRoute(route, productKind = 'ROLLO_TELA') {
   }
 
   return stages;
+}
+
+function assertRouteAllowedByCatalog(route, allowedRoutes) {
+  const routeKey = (candidate) => JSON.stringify(candidate.map((stage) => String(stage).toUpperCase()));
+  if (!Array.isArray(allowedRoutes) || !allowedRoutes.some((candidate) => routeKey(candidate) === routeKey(route))) {
+    throw Object.assign(
+      new Error('La ruta preferida debe estar incluida entre las rutas autorizadas de la ficha.'),
+      { statusCode: 400, code: 'DEFAULT_ROUTE_NOT_ALLOWED' },
+    );
+  }
+  return true;
 }
 
 function validateOperatorMeterCoverage(segments, totalMeters, tolerance = OPERATOR_METER_TOLERANCE) {
@@ -209,6 +221,7 @@ function assertPtiIncludedInBom(ptiProductId, bom) {
 module.exports = {
   normalizeStageName,
   normalizeProductionRoute,
+  assertRouteAllowedByCatalog,
   validateOperatorMeterCoverage,
   validateOutputMeasures,
   validateOperatorWeightCoverage,

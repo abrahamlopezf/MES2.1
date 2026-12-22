@@ -5,17 +5,15 @@
 const env = require('../config/env');
 const db = require('../database/models');
 const consumptionOrderService = require('../modules/warehouse/consumptionOrder.service');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 
 function assert(condition, message) {
   if (!condition) throw new Error(`ODC FIFO REGRESSION FAILED: ${message}`);
 }
 
 async function run() {
-  assert(env.nodeEnv !== 'production', 'production is not allowed');
-  assert(env.db.host === '127.0.0.1' || env.db.host === 'localhost', 'database must be local');
-  assert(process.env.ODC_TEST_DATABASE, 'set ODC_TEST_DATABASE to the exact disposable database name');
-  assert(env.db.name === process.env.ODC_TEST_DATABASE, 'DB_NAME and ODC_TEST_DATABASE must match');
-  assert(/test/i.test(env.db.name), 'database name must include test');
+  await assertDisposableWriteTarget(db.sequelize);
+  assert(process.env.ODC_TEST_DATABASE === env.db.name, 'ODC_TEST_DATABASE must match the verified disposable database name');
 
   const materialId = Number(process.env.ODC_TEST_MATERIAL_ID || 1227);
   const [area, warehouseman, lots] = await Promise.all([

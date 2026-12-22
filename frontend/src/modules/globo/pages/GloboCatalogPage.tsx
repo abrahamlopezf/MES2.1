@@ -60,6 +60,7 @@ const emptySpecificationForm = () => ({
     max_width_cm: '' as number | '',
     fabric_type: '' as '' | 'TUBULAR' | 'PLANA' | 'CUALQUIERA',
     meters_per_output: '' as number | '',
+    max_outputs_per_input: 1,
     notes: '',
   },
   materials: [] as MaterialItemDraft[],
@@ -233,6 +234,7 @@ export const GloboCatalogPage: React.FC = () => {
         max_width_cm: '',
         fabric_type: '',
         meters_per_output: Number(spec.loom_roll_requirements?.meters_per_output),
+        max_outputs_per_input: Number(spec.loom_roll_requirements?.max_outputs_per_input || 1),
         notes: spec.loom_roll_requirements?.notes || '',
       },
       materials: consolidateMaterialLines(spec.materials || []).map(({ line, quantity, notes }) => {
@@ -316,7 +318,7 @@ export const GloboCatalogPage: React.FC = () => {
       standard_output_meters: formData.standard_output_meters === '' ? null : Number(formData.standard_output_meters),
       standard_waste_percentage: formData.standard_waste_percentage === '' ? null : Number(formData.standard_waste_percentage),
       cost_transformation_index: allowCosts && formData.cost_transformation_index !== '' ? Number(formData.cost_transformation_index) : null,
-      loom_roll_requirements: { allowed_bom_ids: formData.loom_roll_requirements.allowed_bom_ids, meters_per_output: formData.standard_output_meters === '' ? null : Number(formData.standard_output_meters), notes: formData.loom_roll_requirements.notes },
+      loom_roll_requirements: { allowed_bom_ids: formData.loom_roll_requirements.allowed_bom_ids, max_outputs_per_input: Number(formData.loom_roll_requirements.max_outputs_per_input || 1), meters_per_output: formData.standard_output_meters === '' ? null : Number(formData.standard_output_meters), notes: formData.loom_roll_requirements.notes },
       materials: formData.materials
         .map((m) => ({
           material_id: Number(m.material_id),
@@ -358,11 +360,11 @@ export const GloboCatalogPage: React.FC = () => {
               <Airplay className="h-6 w-6" />
             </span>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
-              Catálogo de Fórmulas y Especificaciones de Globo
+              Catálogo de fórmulas y especificaciones de Liner/Globo
             </h1>
           </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Definición de rollos de telares permitidos, insumos de almacén y rendimiento para producto intermedio (PTI) Globo.
+            Definición de rollos de telares permitidos, insumos de almacén y rendimiento para el producto intermedio de Liner/Globo.
           </p>
         </div>
 
@@ -372,7 +374,7 @@ export const GloboCatalogPage: React.FC = () => {
             className="bg-orange-600 hover:bg-orange-700 text-white font-bold px-4 py-2 flex items-center gap-2 shadow-md"
           >
             <Plus className="h-5 w-5" />
-            Nueva Especificación Globo
+            Nueva especificación Liner/Globo
           </Button>
         </div>}
       </div>
@@ -736,6 +738,20 @@ export const GloboCatalogPage: React.FC = () => {
                         onChange={(e) => setFormData({ ...formData, standard_output_meters: e.target.value === '' ? '' : Number(e.target.value) })}
                       />
                     </div>
+                  </div>
+<div className="mt-3">
+                    <label className="text-xs font-bold text-slate-400 block mb-1">Rollos resultantes permitidos por entrada</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="50"
+                      step="1"
+                      required
+                      value={formData.loom_roll_requirements.max_outputs_per_input}
+                      onChange={(e) => setFormData({ ...formData, loom_roll_requirements: { ...formData.loom_roll_requirements, max_outputs_per_input: e.target.value === '' ? '' : Number(e.target.value) } })}
+                      aria-describedby="max-outputs-help"
+                    />
+                    <p id="max-outputs-help" className="mt-1 text-xs text-slate-400">1 conserva el flujo actual. Un valor mayor permite registrar cada rollo resultante con medición y QR propios.</p>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>

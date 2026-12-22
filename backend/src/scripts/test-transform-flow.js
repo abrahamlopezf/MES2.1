@@ -8,10 +8,12 @@ const {
   WipInventory,
   sequelize,
 } = require('../database/models');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 const globoService = require('../modules/globo/globo.service');
 const laminadoService = require('../modules/laminado/laminado.service');
 
 async function testTransformFlow() {
+  await assertDisposableWriteTarget(sequelize);
   console.log('=== TEST: CREACIÓN DE ROLLO CON RUTA [TELARES, GLOBO, LAMINADO, CORTE] Y TRANSFORMACIÓN ===');
 
   const bom = await ProductionBom.findOne({ where: { is_active: true } });

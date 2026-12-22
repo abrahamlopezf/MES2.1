@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { WarehouseWorkspace } from './WarehouseWorkspace';
 import { apiClient } from '../../core/api/apiClient';
 import { EventBus } from '../../core/platform/EventBus/EventBus';
@@ -50,7 +50,9 @@ export const WarehouseProvider = () => {
           const tokenId = urlObj.searchParams.get('tokenId');
           if (tokenId) cleanQrCode = tokenId;
         }
-      } catch(e) {}
+      } catch {
+        cleanQrCode = qrCode;
+      }
 
       // CQRS: Consulta 1 - Obtener info de identidad del QR
       const qrResponse = await apiClient.get(`/qr/lookup/${encodeURIComponent(cleanQrCode)}`);

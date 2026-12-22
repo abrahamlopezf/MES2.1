@@ -110,6 +110,18 @@ export const useLoadCreelMutation = () => {
   });
 };
 
+export const useLoadFloorWipMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: telaresApi.loadFloorWip,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: TELARES_QUERY_KEYS.looms });
+      queryClient.invalidateQueries({ queryKey: TELARES_QUERY_KEYS.wipSummary });
+      queryClient.invalidateQueries({ queryKey: TELARES_QUERY_KEYS.ptiRacks });
+    },
+  });
+};
+
 export const useStartRunMutation = () => {
   const queryClient = useQueryClient();
   return useMutation({

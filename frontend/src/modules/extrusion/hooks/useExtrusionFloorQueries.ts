@@ -198,8 +198,21 @@ export const useUpdatePtiRackPriceMutation = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ rackId, payload }: { rackId: number; payload: { unit_price?: number; unit_weight_kg?: number | null } }) =>
+    mutationFn: ({ rackId, payload }: { rackId: number; payload: { unit_price?: number } }) =>
       extrusionApi.updatePtiRackPrice(rackId, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: EXTRUSION_QUERY_KEYS.racks });
+      queryClient.invalidateQueries({ queryKey: ['extrusion', 'valuation'] });
+    },
+  });
+};
+
+export const useWeighPtiRackMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ rackId, payload }: { rackId: number; payload: { gross_weight_kg: number; rack_tare_weight_kg: number } }) =>
+      extrusionApi.weighPtiRack(rackId, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: EXTRUSION_QUERY_KEYS.racks });
       queryClient.invalidateQueries({ queryKey: ['extrusion', 'valuation'] });

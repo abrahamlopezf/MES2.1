@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { FilterX, Plus, RefreshCw, Search, ShieldCheck } from '@/design-system/components/Icon/googleIconCompat';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FilterX, Plus, RefreshCw, Search } from '@/design-system/components/Icon/googleIconCompat';
 import CollapsibleFilterPanel from '@/components/shared/CollapsibleFilterPanel';
-import { useQuery } from '@tanstack/react-query';
 import { Link, Navigate } from 'react-router-dom';
 
-import { Card, CardContent, Button, Badge } from '../../../design-system';
+import { Button } from '../../../design-system';
 import { Input } from '../../../design-system/components/Input/Input';
 import ErrorState from '../../../components/feedback/ErrorState';
 import LoadingState from '../../../components/feedback/LoadingState';
@@ -12,7 +11,6 @@ import EmptyState from '../../../components/feedback/EmptyState';
 
 import { useAuthStore } from '../../../store/authStore';
 import { includesNormalized } from '../../../utils/filters';
-import { PermissionGate } from '../../../shared/components/auth/PermissionGate';
 
 import {
   createRoleRequest,
@@ -26,6 +24,8 @@ import RoleForm from '../components/RoleForm';
 import RolesGrid from '../components/RolesTable'; // Kept the import path for the grid
 import ConfirmDialog from '../../../components/ui/ConfirmDialog.jsx';
 import Alert from '../../../components/ui/Alert.jsx';
+import { isAdminUser, isAreaAdminUser, isSupervisorUser, getUserAreaCode } from '../../../utils/authHelpers';
+import { getAreasRequest } from '../../areas/services/areasApi';
 
 const getApiErrorMessage = (error) => {
   const baseMessage =
@@ -42,19 +42,18 @@ const getApiErrorMessage = (error) => {
 
 const RolesPage = () => {
   const { hasPermission, user: currentUser } = useAuthStore();
-  const canReadRoles = hasPermission('roles.read');
+  const canReadRoles = hasPermission('roles.read') || isAreaAdminUser(currentUser) || (isAdminUser(currentUser) && !isSupervisorUser(currentUser));
   
-  if (!canReadRoles) {
-    return <Navigate to="/users" replace />;
-  }
 
-  const canCreate = hasPermission('roles.create');
-  const canUpdate = hasPermission('roles.update');
+
+  const canCreate = hasPermission('roles.create') || isAreaAdminUser(currentUser) || (isAdminUser(currentUser) && !isSupervisorUser(currentUser));
+  const canUpdate = hasPermission('roles.update') || isAreaAdminUser(currentUser);
   const canDelete = hasPermission('roles.delete');
   const canViewUsers = hasPermission('users.read');
 
   const [roles, setRoles] = useState([]);
   const [permissions, setPermissions] = useState([]);
+  const [areas, setAreas] = useState([]);
 
   const [selectedRole, setSelectedRole] = useState(null);
   const [roleToDelete, setRoleToDelete] = useState(null);
@@ -89,26 +88,53 @@ const RolesPage = () => {
 
   const hasActiveFilters = Boolean(searchTerm || typeFilter || statusFilter);
 
-  const loadRolesData = async () => {
+  const loadRolesData = useCallback(async () => {
+    if (!canReadRoles) return;
     setIsLoading(true);
     setError(null);
     try {
-      const [rolesResponse, permissionsResponse] = await Promise.all([
+      const isGlobalRoleAdmin = isAdminUser(currentUser) && !isSupervisorUser(currentUser);
+      const userAreaCode = getUserAreaCode(currentUser);
+      const knownAreaIds = { ALMACEN: 1, EXTRUSION: 2, TELARES: 3, LAMINADO: 4, GLOBO: 5, CORTE: 6 };
+      const currentArea = currentUser?.area || currentUser?.role?.area || {
+        id: currentUser?.role?.area_id ?? knownAreaIds[userAreaCode],
+        code: userAreaCode,
+        name: {
+          ALMACEN: 'Almacén',
+          EXTRUSION: 'Extrusión',
+          TELARES: 'Telares',
+          LAMINADO: 'Laminado',
+          GLOBO: 'Liner/Globo',
+          CORTE: 'Corte',
+        }[userAreaCode] || 'Área asignada',
+      };
+      const [rolesResponse, permissionsResponse, areasResponse] = await Promise.all([
         getRolesRequest(),
         getPermissionsRequest(),
+        isGlobalRoleAdmin
+          ? getAreasRequest().then((response) => ({
+            ...response,
+            data: (response.data || []).filter((area) => area.is_active !== false),
+          }))
+          : Promise.resolve({ data: currentArea?.id ? [currentArea] : [] }),
       ]);
       setRoles(rolesResponse.data || []);
       setPermissions(permissionsResponse.data || []);
+      setAreas(areasResponse.data || []);
     } catch (requestError) {
       setError(getApiErrorMessage(requestError));
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [canReadRoles, currentUser]);
 
   useEffect(() => {
-    loadRolesData();
-  }, []);
+    if (canReadRoles) loadRolesData();
+  }, [canReadRoles, loadRolesData]);
+
+  if (!canReadRoles) {
+    return <Navigate to="/users" replace />;
+  }
 
   const clearFilters = () => {
     setSearchTerm('');
@@ -208,18 +234,18 @@ const RolesPage = () => {
             <RefreshCw className="w-5 h-5 md:mr-2" />
             <span className="hidden md:inline">Actualizar</span>
           </Button>
-          <PermissionGate permission="roles.create">
+          {canCreate && (
             <Button onClick={openCreateForm} size="lg" className="font-bold shadow-sm flex-1 md:flex-none justify-center h-12 text-sm">
               <Plus className="w-5 h-5 mr-2" />
               Nuevo Rol
             </Button>
-          </PermissionGate>
+          )}
         </div>
       </div>
 
       <div className="space-y-4">
-        {!['SUPERADMIN', 'ADMIN_GENERAL', 'ADMIN_GRAL', 'ADMIN'].includes(currentUser?.role?.code) && (
-          <Alert variant="info" title="Modo solo consulta" message="Tu usuario puede consultar roles, pero la administración completa está reservada para Superadmin." />
+        {!canCreate && (
+          <Alert variant="info" title="Modo solo consulta" message="Tu usuario puede consultar roles, pero no crear roles en su ámbito." />
         )}
         {successMessage && <Alert variant="success" title="Operación correcta" message={successMessage} />}
         {error && <Alert variant="danger" title="Revisa la operación" message={error} />}
@@ -271,6 +297,9 @@ const RolesPage = () => {
           <RoleForm
             role={selectedRole}
             permissions={permissions}
+            areas={areas}
+            templates={roles.filter((item) => item.area_id && item.is_active !== false && !['SUPERADMIN', 'ADMIN', 'ADMIN_GENERAL', 'ADMIN_GRAL'].includes(item.code))}
+            currentUser={currentUser}
             isSubmitting={isSubmitting}
             onSubmit={handleSubmitRole}
             onCancel={closeForm}

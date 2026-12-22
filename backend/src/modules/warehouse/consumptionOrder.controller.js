@@ -1,10 +1,13 @@
 const consumptionOrderService = require('./consumptionOrder.service');
 const { sequelize } = require('../../database/models');
-const { Op } = require('sequelize');
 const { notifyAdmins } = require('../notifications/notification.service');
 const { generateConsumptionOrderPdf } = require('./printer/consumptionOrderPdf');
 const { decryptQrData } = require('../../shared/utils/crypto.utils');
 const { getUserAreaId, getUserAreaCode, isAdmin } = require('../../shared/security/accessRules');
+const { verifyIndustrialDisposableTestTarget } = require('../../config/dbGuard');
+const { createIndustrialOrderNotificationPolicy, capturedNotificationProof } = require('./industrialOrderNotificationPolicy');
+
+const prepareOrderNotificationPolicy = createIndustrialOrderNotificationPolicy({ verifyTarget: verifyIndustrialDisposableTestTarget });
 
 const WAREHOUSE_ADMIN_ROLES = ['ADMIN_ALM', 'ADMIN_ALMACEN'];
 const PROCESS_AREA_CODES = new Set([
@@ -42,6 +45,18 @@ exports.createOrder = async (req, res) => {
       return res.status(403).json({ error: 'Solo puedes solicitar consumos para tu propia área de producción.' });
     }
 
+    // The optional industrial fixture adapter must verify its scope before any
+    // order is written. Ordinary requests keep the existing notification path.
+    const notificationPolicy = await prepareOrderNotificationPolicy({ sequelize, user: req.user, body: req.body });
+    let notificationProof = null;
+    if (notificationPolicy) {
+      const { User, Role } = require('../../database/models');
+      const admins = await User.findAll({
+        attributes: ['id'], include: [{ model: Role, as: 'role', attributes: [], where: { code: 'ADMIN_ALM' } }], transaction: t,
+      });
+      notificationProof = capturedNotificationProof(notificationPolicy, admins.map(admin => ({ recipient_id: admin.id })));
+    }
+
     const order = await consumptionOrderService.createOrder(
       { requested_by, requesting_area_id, items, notes },
       t
@@ -50,7 +65,7 @@ exports.createOrder = async (req, res) => {
     await t.commit();
 
     // Fire notification to ADMIN_ALM
-    try {
+    if (!notificationPolicy) try {
       const { Notification, User, Role } = require('../../database/models');
       const admins = await User.findAll({
         include: [{ model: Role, as: 'role', where: { code: 'ADMIN_ALM' } }]
@@ -69,35 +84,17 @@ exports.createOrder = async (req, res) => {
       console.error('Notification error', err);
     }
 
-    res.status(201).json(order);
+    res.status(201).json(notificationProof ? { ...order.toJSON(), test_only_notification: notificationProof } : order);
   } catch (error) {
     await t.rollback();
     console.error('[Create Order Error]', error);
-    res.status(400).json({ error: error.message });
+    res.status(error.code === 'TEST_ONLY_ODC_NOTIFICATION_SCOPE_INVALID' ? 403 : 400).json({ error: error.message });
   }
 };
 
 exports.getOrders = async (req, res) => {
   try {
-    const { status, area_id } = req.query;
-    const filters = {};
-    if (status) filters.status = status;
-    if (area_id) filters.requesting_area_id = area_id;
-
-    // Restricción por rol: Si no es admin global o admin de almacén, solo puede ver las ODC creadas por él o para su área
-    const roleCode = req.user?.role?.code || (typeof req.user?.role === 'string' ? req.user.role : '');
-    const isGlobalOrWarehouseAdmin = ['SUPERADMIN', 'ADMIN_GRAL', 'ADMIN_GENERAL', 'ADMIN', 'ADMIN_ALM', 'ADMIN_ALMACEN'].includes(roleCode);
-    const userAreaId = req.user?.areaId || req.user?.area_id || req.user?.role?.area_id || req.user?.role?.area?.id;
-
-    if (!isGlobalOrWarehouseAdmin) {
-      const orConditions = [{ requested_by: req.user.id }];
-      if (userAreaId) {
-        orConditions.push({ requesting_area_id: userAreaId });
-      }
-      filters[Op.or] = orConditions;
-    }
-
-    const orders = await consumptionOrderService.getOrders(filters);
+    const orders = await consumptionOrderService.getOrdersForUser(req.query, req.user);
     res.json(orders);
   } catch (error) {
     console.error('[Get Orders Error]', error);
@@ -154,10 +151,16 @@ exports.getOrderDetails = async (req, res) => {
 };
 
 exports.updateOrderStatus = async (req, res) => {
+  const { status } = req.body || {};
+  if (status !== 'PREPARANDO') {
+    return res.status(400).json({
+      error: 'Para surtir o cancelar una orden, utiliza el flujo correspondiente.',
+    });
+  }
+
   const t = await sequelize.transaction();
   try {
     const { uuid } = req.params;
-    const { status } = req.body;
     const resolved_by = req.user.id;
 
     const order = await consumptionOrderService.updateOrderStatus(uuid, status, resolved_by, t);

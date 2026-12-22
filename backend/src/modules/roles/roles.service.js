@@ -1,12 +1,20 @@
 const { Op } = require('sequelize');
 
-const { Role, Permission, User, sequelize } = require('../../database/models');
+const { Role, Permission, User, Area, sequelize } = require('../../database/models');
 const {
   SUPERADMIN_ROLE_CODE,
   isSuperadmin,
   isAdmin,
   throwHttpError,
 } = require('../../shared/security/accessRules');
+const AuthorizationService = require('../../shared/security/authorization.service');
+const {
+  canCreateAnyRole,
+  canCreateRoleFromTemplate,
+  canAssignPermissionToArea,
+  getAreaRoleOptions,
+  getRoleAreaId,
+} = require('./roleCreationPolicy');
 
 const roleInclude = [
   {
@@ -30,6 +38,9 @@ const buildRoleResponse = (role) => {
     description: plainRole.description,
     is_system: plainRole.is_system,
     is_active: plainRole.is_active,
+    area_id: getRoleAreaId(plainRole),
+    subarea_id: plainRole.subarea_id ?? null,
+    level: plainRole.level,
     created_at: plainRole.created_at,
     updated_at: plainRole.updated_at,
     permissions:
@@ -136,28 +147,33 @@ const assertRoleCanBeDeactivated = async (role, transaction = null) => {
   }
 };
 
-const AREA_ROLE_OPTIONS = {
-  ADMIN_EXT: { roles: ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'], areaId: 2 },
-  ADMIN_EXTRUSION: { roles: ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'], areaId: 2 },
-  SUPERVISOR_EXTRUSION: { roles: ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'], areaId: 2 },
-  ADMIN_TELARES: { roles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'], areaId: 3 },
-  ADMIN_TEL: { roles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'], areaId: 3 },
-  SUPERVISOR_TELARES: { roles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'], areaId: 3 },
-  ADMIN_LAMINADO: { roles: ['SUPERVISOR_LAMINADO', 'OPERADOR_LAMINADO'], areaId: 4 },
-  ADMIN_GLOBO: { roles: ['SUPERVISOR_GLOBO', 'OPERADOR_GLOBO'], areaId: 5 },
+const getRolesWhereForActor = (currentUser) => {
+  const where = getRoleWhereForActor(currentUser);
+  const areaOptions = getAreaRoleOptions(currentUser?.role?.code);
+  if (areaOptions) {
+    const areaId = currentUser?.role?.area_id ?? areaOptions.areaId;
+    delete where.area_id;
+    // Legacy role levels are inconsistent across areas (some supervisor roles
+    // have a larger numeric level than their area administrator). The area
+    // selector must be scoped by area, then user assignment is enforced by the
+    // operational-role allowlist in AuthorizationService.
+    delete where.level;
+    where.code = { [Op.in]: areaOptions.roles };
+    where[Op.and] = [
+      ...(where[Op.and] || []),
+      {
+        [Op.or]: [
+          { area_id: areaId },
+          { area_id: null },
+        ],
+      },
+    ];
+  }
+  return where;
 };
 
-const getAreaRoleOptions = (roleCode) => AREA_ROLE_OPTIONS[String(roleCode || '').toUpperCase()] || null;
-
 const getRoles = async (currentUser) => {
-  const actorCode = String(currentUser?.role?.code || '').toUpperCase();
-  const where = getRoleWhereForActor(currentUser);
-  const areaOptions = getAreaRoleOptions(actorCode);
-  if (areaOptions) {
-    where.code = areaOptions.roles;
-    where.area_id = currentUser?.role?.area_id ?? areaOptions.areaId;
-    delete where.level;
-  }
+  const where = getRolesWhereForActor(currentUser);
   const roles = await Role.findAll({
     where,
     include: roleInclude,
@@ -165,6 +181,12 @@ const getRoles = async (currentUser) => {
   });
 
   return roles.map(buildRoleResponse);
+};
+
+const assertPermissionsBelongToArea = (permissions, areaId, areas) => {
+  if (permissions.some((permission) => !canAssignPermissionToArea(permission, areaId, areas))) {
+    throwHttpError('Selecciona permisos del área elegida o permisos comunes con alcance de área.', 403);
+  }
 };
 
 const getRoleById = async (roleId, currentUser) => {
@@ -178,11 +200,20 @@ const getRoleById = async (roleId, currentUser) => {
 };
 
 const createRole = async (payload, currentUser) => {
-  if (!isSuperadmin(currentUser)) {
-    throwHttpError('No tienes permisos para administrar roles.', 403);
-  }
-
   return sequelize.transaction(async (transaction) => {
+    if (!canCreateAnyRole(currentUser?.role)) {
+      throwHttpError('Solo un administrador global o administrador de área puede crear roles.', 403);
+    }
+
+    const templateRole = await Role.findByPk(payload.template_role_id, {
+      include: roleInclude,
+      transaction,
+    });
+    const areaId = Number(payload.area_id);
+    if (!templateRole || !canCreateRoleFromTemplate(currentUser?.role, templateRole, areaId)) {
+      throwHttpError('El perfil seleccionado no pertenece a un área que puedas administrar.', 403);
+    }
+
     const normalizedCode = payload.code.trim().toUpperCase();
 
     if (normalizedCode === SUPERADMIN_ROLE_CODE) {
@@ -192,6 +223,8 @@ const createRole = async (payload, currentUser) => {
     await validateUniqueRoleCode(normalizedCode, null, transaction);
 
     const permissions = await validatePermissionIds(payload.permission_ids, transaction);
+    const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
+    assertPermissionsBelongToArea(permissions, areaId, areas);
 
     const role = await Role.create(
       {
@@ -200,6 +233,9 @@ const createRole = async (payload, currentUser) => {
         description: payload.description || null,
         is_system: false,
         is_active: payload.is_active ?? true,
+        area_id: areaId,
+        subarea_id: templateRole.subarea_id,
+        level: templateRole.level,
       },
       {
         transaction,
@@ -217,7 +253,8 @@ const createRole = async (payload, currentUser) => {
 };
 
 const updateRole = async (roleId, payload, currentUser) => {
-  if (!isSuperadmin(currentUser)) {
+  const isScopedAreaAdmin = AuthorizationService.isAreaAdminRole(currentUser?.role);
+  if (!isSuperadmin(currentUser) && !isScopedAreaAdmin) {
     throwHttpError('No tienes permisos para administrar roles.', 403);
   }
 
@@ -232,6 +269,10 @@ const updateRole = async (roleId, payload, currentUser) => {
       throwHttpError('El rol Superadmin no se puede modificar desde este módulo.', 400);
     }
 
+    if (isScopedAreaAdmin && !AuthorizationService.canManageUser(currentUser.role, role)) {
+      throwHttpError('Solo puedes editar roles de menor nivel dentro de tu área.', 403);
+    }
+
     const updateData = {
       name: payload.name ?? role.name,
       description: payload.description ?? role.description,
@@ -244,6 +285,8 @@ const updateRole = async (roleId, payload, currentUser) => {
 
     if (payload.permission_ids) {
       const permissions = await validatePermissionIds(payload.permission_ids, transaction);
+      const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
+      assertPermissionsBelongToArea(permissions, role.area_id, areas);
 
       await role.setPermissions(permissions, {
         transaction,
@@ -291,7 +334,9 @@ const deleteRole = async (roleId, currentUser) => {
 
 module.exports = {
   getRoles,
+  getRolesWhereForActor,
   getAreaRoleOptions,
+  canCreateRoleFromTemplate,
   getRoleById,
   createRole,
   updateRole,

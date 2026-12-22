@@ -10,7 +10,7 @@
  * 2. Registro e integridad de los 77 modelos Sequelize y sus asociaciones.
  * 3. Cálculos y reglas de negocio puras en Extrusión, Almacén, Telares y Trazabilidad QR.
  * 4. Cifrado y descifrado de payloads QR (crypto.utils).
- * 5. Protección efectiva de Master Data en la base aislada de pruebas (sistema_enterprise_test)
+ * 5. Protección efectiva de Master Data en la instancia QA industrial desechable autorizada
  *    mediante triggers PostgreSQL [QA_MASTER_DATA_GUARD].
  */
 
@@ -332,13 +332,31 @@ test('Caracterización Dominio 9: Trazabilidad QR y Criptografía — Ruteo oper
   assert.equal(decrypted, sampleQrText);
 });
 
-test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master Data sin intentar DML destructivo', async () => {
+test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master Data sin intentar DML destructivo', {
+  skip: process.env.DB_TEST_PROFILE !== 'industrial-disposable',
+}, async () => {
+  const expected = {
+    database: 'sistema_enterprise_qa_industrial_disposable',
+    role: 'traceflow_test_disposable_app',
+    owner: 'traceflow_test_disposable_migrator',
+    instanceId: '5e457899-a6aa-47c5-919e-2f9c93fed763',
+    marker: 'traceflow-qa-industrial-disposable-v1',
+  };
+  assert.equal(process.env.DB_TEST_NAME, expected.database);
+  assert.equal(process.env.DB_TEST_USER, expected.role);
+  assert.equal(process.env.DB_TEST_INSTANCE_ID, expected.instanceId);
   const cfg = validateAndResolveDbConfig({
     ...process.env,
     APP_ENV: 'test',
     NODE_ENV: 'test',
-    DB_NAME: process.env.DB_TEST_NAME || 'sistema_enterprise_test',
+    DB_TEST_PROFILE: 'industrial-disposable',
+    DB_TEST_NAME: expected.database,
+    DB_NAME: expected.database,
   }, { requireTestDb: true });
+  assert.equal(cfg.host, '127.0.0.1');
+  assert.equal(cfg.port, 5432);
+  assert.equal(cfg.name, expected.database);
+  assert.equal(cfg.user, expected.role);
   const client = new Client({
     host: cfg.host,
     port: cfg.port,
@@ -350,6 +368,25 @@ test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master
 
   try {
     await client.connect();
+    await client.query('BEGIN READ ONLY');
+    const identity = (await client.query(`
+      SELECT current_database() AS database, current_user AS role,
+             inet_server_addr()::text AS address, inet_server_port() AS port,
+             (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()) AS owner
+    `)).rows[0];
+    assert.equal(identity.database, expected.database);
+    assert.equal(identity.role, expected.role);
+    assert.match(identity.address, /^127\.0\.0\.1(?:\/32)?$/);
+    assert.equal(Number(identity.port), 5432);
+    assert.equal(identity.owner, expected.owner);
+    const markers = (await client.query(`
+      SELECT marker_key, marker_value FROM public.traceflow_test_environment
+      WHERE marker_key IN ('profile', 'instance_id')
+    `)).rows;
+    assert.deepEqual(Object.fromEntries(markers.map((row) => [row.marker_key, row.marker_value])), {
+      profile: expected.marker,
+      instance_id: expected.instanceId,
+    });
     const coverage = await client.query(`
       SELECT count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data')::int AS protection_triggers,
              count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data' AND t.tgenabled <> 'D')::int AS enabled_protection_triggers,
@@ -365,6 +402,7 @@ test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master
       enabled_protection_triggers: 60,
       protected_tables: 30,
     }, 'QA debe proteger las 30 tablas maestras físicas antes de permitir corridas con escritura.');
+    await client.query('COMMIT');
   } finally {
     await client.end();
   }

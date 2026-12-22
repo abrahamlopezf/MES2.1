@@ -1,6 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildLineageCompleteness, computeOperationalRouting, normalizeAreaCode } = require('../src/modules/qrcodes/qrTraceabilityTree.service');
+const { buildLineageCompleteness, computeOperationalRouting, isUnlinkedVirginQrRecord, normalizeAreaCode } = require('../src/modules/qrcodes/qrTraceabilityTree.service');
+
+test('an unlinked canonical virgin QR can use its direct read without production joins', () => {
+  for (const status of ['GENERATED', 'AVAILABLE', 'UNASSIGNED', 'ASSIGNED', 'GENERADO', 'DISPONIBLE', 'unassigned']) {
+    assert.equal(isUnlinkedVirginQrRecord({ status, entity_type: null, entity_id: null }), true);
+  }
+  assert.equal(isUnlinkedVirginQrRecord({ status: 'IN_USE', entity_type: null, entity_id: null }), false);
+  assert.equal(isUnlinkedVirginQrRecord({ status: 'UNASSIGNED', entity_type: 'LOTE', entity_id: 8 }), false);
+  assert.equal(isUnlinkedVirginQrRecord({ status: 'UNASSIGNED', entity_type: null, entity_id: 8 }), false);
+});
 
 test('lineage completeness explicitly marks bounded queries that may have been truncated', () => {
   assert.deepEqual(buildLineageCompleteness([]), {

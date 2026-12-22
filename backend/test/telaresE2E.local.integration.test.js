@@ -10,6 +10,7 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
   const models = require('../src/database/models');
   const service = require('../src/modules/telares/telares.service');
   const { sequelize } = models;
+  const { verifyDisposableTestTarget } = require('../src/config/dbGuard');
   const originalTransaction = sequelize.transaction;
   let parentTransaction;
   let originalCommit;
@@ -18,23 +19,33 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
   const marker = new Error('TELARES_QA_ROLLBACK');
   const suffix = `QA-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(sequelize.config.host), 'La prueba sólo se ejecuta contra PostgreSQL local.');
+  await verifyDisposableTestTarget(sequelize);
   sequelize.options.logging = false;
 
   try {
     await sequelize.authenticate();
-    const bom = await models.ProductionBom.findOne({
+    const sourceBom = await models.ProductionBom.findOne({
       where: { code: 'BOM-TEST-E2E-20261113', is_active: true, is_provisional: false },
       include: [{ model: models.ProductionBomItem, as: 'items', include: [{ model: models.PtiProduct, as: 'ptiProduct' }] }],
     });
-    const supervisor = await models.User.findOne({ where: { username: 'sup_tel_1150', is_active: true } });
-    const operator = await models.User.findOne({ where: { username: 'op_tel_1200', is_active: true } });
-    const admin = await models.User.findOne({ where: { username: 'nexus', is_active: true } });
+    const [supervisor, operator] = await Promise.all([
+      models.User.findOne({
+        where: { username: 'qa_test_only_supervisor_telares', is_active: true },
+        attributes: ['id', 'username', 'email', 'numero_nomina', 'role_id'],
+        include: [{ model: models.Role, as: 'role', attributes: ['code', 'area_id'], required: true }],
+      }),
+      models.User.findOne({
+        where: { username: 'qa_test_only_operator_telares', is_active: true },
+        attributes: ['id', 'username', 'email', 'numero_nomina', 'role_id'],
+        include: [{ model: models.Role, as: 'role', attributes: ['code', 'area_id'], required: true }],
+      }),
+    ]);
     const telArea = await models.Area.findOne({ where: { code: 'TELARES' } });
     const extrusionArea = await models.Area.findOne({ where: { code: 'EXTRUSION' } });
-    const loomCandidates = bom ? await models.Loom.findAll({ where: { subarea_id: bom.subarea_id, is_active: true }, order: [['code', 'ASC']] }) : [];
+    const loomCandidates = sourceBom ? await models.Loom.findAll({ where: { subarea_id: sourceBom.subarea_id, is_active: true }, order: [['code', 'ASC']] }) : [];
     let loom = null;
     for (const candidate of loomCandidates) {
+      if ((candidate.supported_pti_types || []).length || (candidate.supported_bom_ids || []).length) continue;
       const [activeRuns, wipRows] = await Promise.all([
         models.LoomRun.count({ where: { loom_id: candidate.id, status: 'EN_PROCESO' } }),
         models.LoomPtiWip.count({ where: { loom_id: candidate.id } }),
@@ -44,19 +55,24 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
         break;
       }
     }
-    assert.ok(loom && bom && supervisor && operator && admin && telArea && extrusionArea, 'Faltan catálogos o usuarios QA locales requeridos.');
+    assert.ok(loom && sourceBom && supervisor && operator && telArea && extrusionArea, 'Faltan catálogos o usuarios QA locales requeridos.');
+    assert.equal(supervisor.role.code, 'SUPERVISOR_TELARES');
+    assert.equal(operator.role.code, 'OPERADOR_TELARES');
+    assert.ok(supervisor.email.endsWith('@example.invalid') && operator.email.endsWith('@example.invalid'));
+    assert.ok(supervisor.numero_nomina.startsWith('QA-TEST-ONLY-') && operator.numero_nomina.startsWith('QA-TEST-ONLY-'));
     assert.equal(Number(loom.current_spools_count), 0, 'La prueba selecciona únicamente un telar libre.');
-    assert.equal(Number(bom.subarea_id), Number(loom.subarea_id), 'La ficha QA debe corresponder al telar libre.');
-    assert.equal(bom.items.length, 2, 'La ficha QA debe requerir dos PTI de Extrusión.');
-    assert.ok(bom.items.every((item) => item.ptiProduct?.is_active && Number(item.ptiProduct.unit_weight_kg) > 0));
+    assert.equal(Number(sourceBom.subarea_id), Number(loom.subarea_id), 'La ficha de referencia QA debe corresponder al telar libre.');
+    assert.equal(sourceBom.items.length, 2, 'La ficha QA debe requerir dos PTI de Extrusión.');
+    assert.ok(sourceBom.items.every((item) => item.ptiProduct?.is_active));
+    assert.equal((loom.supported_pti_types || []).length, 0, 'El telar fixture debe aceptar PTIs por la ficha seleccionada, sin reescribir el catálogo del telar.');
+    assert.equal((loom.supported_bom_ids || []).length, 0, 'El telar fixture debe permitir la BOM sintética sin modificar sus restricciones de catálogo.');
     assert.equal(await service.getPtiTransferMode(), 'RACK_PARTIAL', 'La prueba necesita transferencia por rack parcial y no cambiará el modo configurado.');
 
-    const sourcePti = bom.items.map((item) => item.ptiProduct);
-    const unitWeights = sourcePti.map((pti) => Number(pti.unit_weight_kg));
+    let bom = null;
+    let sourcePti = [];
+    let unitWeights = [];
     const outputMeters = 20;
-    const outputWeightKg = Number((bom.items.reduce((sum, item) => sum + Number(item.consumption_g_per_m || 0), 0) * outputMeters / 1000).toFixed(3));
-    assert.ok(outputWeightKg > 0, 'La ficha QA debe calcular peso de salida a partir del consumo por metro.');
-
+    let outputWeightKg = 0;
     parentTransaction = await originalTransaction.call(sequelize);
     originalCommit = parentTransaction.commit;
     originalRollback = parentTransaction.rollback;
@@ -73,14 +89,51 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
     };
 
     try {
+      const plainWithoutPersistenceFields = (instance) => {
+        const values = instance.get({ plain: true });
+        for (const key of ['id', 'createdAt', 'updatedAt', 'created_at', 'updated_at', 'items', 'ptiProduct', 'bom']) delete values[key];
+        return values;
+      };
+      sourcePti = [];
+      const fixtureItems = [];
+      for (let index = 0; index < sourceBom.items.length; index += 1) {
+        const sourceItem = sourceBom.items[index];
+        const ptiValues = plainWithoutPersistenceFields(sourceItem.ptiProduct);
+        ptiValues.code = `TEST_ONLY_${suffix}_PTI_${index + 1}`;
+        ptiValues.name = `TEST_ONLY PTI de Telares ${index + 1}`;
+        ptiValues.unit_weight_kg = 1.000;
+        ptiValues.empty_spool_weight_kg = 0.100;
+        ptiValues.unit_weight_includes_spool_tare = true;
+        ptiValues.is_active = true;
+        const ptiFixture = await models.PtiProduct.create(ptiValues, { transaction: parentTransaction });
+        sourcePti.push(ptiFixture);
+
+        const itemValues = plainWithoutPersistenceFields(sourceItem);
+        itemValues.pti_product_id = ptiFixture.id;
+        fixtureItems.push(itemValues);
+      }
+      const bomValues = plainWithoutPersistenceFields(sourceBom);
+      bomValues.code = `TEST_ONLY_${suffix}_BOM`;
+      bomValues.name = `TEST_ONLY Telares ${suffix}`;
+      bomValues.description = `${suffix} · Fixture TEST_ONLY aislado y reversible.`;
+      bomValues.is_active = true;
+      bomValues.is_provisional = false;
+      bom = await models.ProductionBom.create(bomValues, { transaction: parentTransaction });
+      for (const itemValues of fixtureItems) {
+        await models.ProductionBomItem.create({ ...itemValues, bom_id: bom.id }, { transaction: parentTransaction });
+      }
+      unitWeights = sourcePti.map(() => 0.900);
+      outputWeightKg = Number((sourceBom.items.reduce((sum, item) => sum + Number(item.consumption_g_per_m || 0), 0) * outputMeters / 1000).toFixed(3));
+      assert.ok(outputWeightKg > 0, 'La ficha de fixture debe calcular la salida a partir del consumo por metro.');
+
       const batchCode = `${suffix}-QR`;
       const rackBatch = await models.QrBatch.create({
         batch_code: `${batchCode}-RACKS`, quantity: 2, assigned_area_id: extrusionArea.id,
-        status: 'ASSIGNED', notes: 'Fixture QA transaccional de Telares; se revierte al finalizar.', created_by: admin.id,
+        status: 'ASSIGNED', notes: 'Fixture QA transaccional de Telares; se revierte al finalizar.', created_by: supervisor.id,
       }, { transaction: parentTransaction });
       const outputBatch = await models.QrBatch.create({
         batch_code: `${batchCode}-OUTPUT`, quantity: 1, assigned_area_id: telArea.id,
-        status: 'ASSIGNED', notes: 'Fixture QA transaccional de Telares; se revierte al finalizar.', created_by: admin.id,
+        status: 'ASSIGNED', notes: 'Fixture QA transaccional de Telares; se revierte al finalizar.', created_by: supervisor.id,
       }, { transaction: parentTransaction });
 
       const racks = [];
@@ -95,7 +148,7 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
           assigned_area_id: extrusionArea.id,
           current_area_id: extrusionArea.id,
           status: 'IN_USE',
-          created_by: admin.id,
+          created_by: supervisor.id,
         }, { transaction: parentTransaction });
         const rack = await models.PtiRack.create({
           rack_code: `${suffix}-RACK-${index + 1}`,
@@ -111,8 +164,12 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
           location_name: `QA reversible · ${loom.code}`,
           unit_price: 0,
           unit_cost_per_kg: 1,
-          unit_weight_kg: Number(pti.unit_weight_kg),
+          unit_weight_kg: 0.900,
           container_type: 'RACK',
+          weighed_at: new Date(),
+          weighed_quantity_spools: 1,
+          weighed_material_net_weight_kg: 0.900,
+          weighed_gross_weight_kg: 1.000,
         }, { transaction: parentTransaction });
         await qr.update({ entity_type: 'PTI_RACK', entity_id: rack.id }, { transaction: parentTransaction });
         await models.TraceableItem.create({
@@ -121,14 +178,14 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
           product_name: pti.name || pti.code,
           origin_area_id: extrusionArea.id,
           current_area_id: extrusionArea.id,
-          quantity_initial: Number(pti.unit_weight_kg),
-          quantity_current: Number(pti.unit_weight_kg),
+          quantity_initial: 0.900,
+          quantity_current: 0.900,
           unit: 'KG',
           status: 'DISPONIBLE',
           reference_folio: `${suffix}-PTI-${index + 1}`,
           location: `QA reversible · ${loom.code}`,
           metadata: { qa_fixture: true, source: 'telaresE2E.local.integration.test.js' },
-          created_by: admin.id,
+          created_by: supervisor.id,
         }, { transaction: parentTransaction });
         racks.push({ rack, qrValue, pti });
       }
@@ -141,7 +198,7 @@ test('corrida QA completa de Telares: racks PTI → WIP → rollo QR (reversible
         purpose: 'general',
         assigned_area_id: telArea.id,
         status: 'UNASSIGNED',
-        created_by: admin.id,
+        created_by: supervisor.id,
       }, { transaction: parentTransaction });
 
       for (const { rack, qrValue } of racks) {

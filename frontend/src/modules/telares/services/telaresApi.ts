@@ -63,15 +63,25 @@ export const telaresApi = {
 
   loadCreel: async (payload: {
     loom_id: number;
-    rack_id: number;
-    spools_to_load: number;
-    scanned_qr: string;
+    rack_transfers: Array<{ rack_id: number; spools_to_load: number; scanned_qr: string }>;
     bom_id?: number;
   }): Promise<any> => {
     const response = await axiosClient.post(`/telares/looms/${payload.loom_id}/load-creel`, {
-      rack_id: payload.rack_id,
+      rack_transfers: payload.rack_transfers,
+      bom_id: payload.bom_id,
+    });
+    return response.data;
+  },
+
+  loadFloorWip: async (payload: {
+    loom_id: number;
+    wip_item_id: number;
+    spools_to_load: number;
+    bom_id?: number;
+  }): Promise<any> => {
+    const response = await axiosClient.post(`/telares/looms/${payload.loom_id}/load-floor-wip`, {
+      wip_item_id: payload.wip_item_id,
       spools_to_load: payload.spools_to_load,
-      scanned_qr: payload.scanned_qr,
       bom_id: payload.bom_id,
     });
     return response.data;

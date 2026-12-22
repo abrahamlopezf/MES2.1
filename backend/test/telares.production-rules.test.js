@@ -9,6 +9,7 @@ const {
   estimateBomFabricWeightKg,
   getTelaresPtiCatalogQr,
   resolveTelaresPtiCatalogQr,
+  assertRouteAllowedByCatalog,
 } = require('../src/modules/telares/productionRules');
 
 test('Excel fabric conversion uses width, meters, ounces, and per-ficha layer factor', () => {
@@ -33,15 +34,18 @@ test('Catalog QR resolves only a known Telares PTI code', () => {
   assert.equal(resolveTelaresPtiCatalogQr('random:TEL-ROLL-01', boms), null);
 });
 
-test('Telares output routes block Globo for rolls, bands and cintilla alike', () => {
-  for (const [productKind, expectedCode] of [
-    ['ROLLO_TELA', 'GLOBO_NOT_ALLOWED_FOR_TELARES_OUTPUT'],
-    ['BANDA', 'GLOBO_NOT_ALLOWED_FOR_TELARES_OUTPUT'],
-    ['CINTA', 'GLOBO_NOT_ALLOWED_FOR_TELARES_OUTPUT'],
-  ]) {
+test('Liner (Globo) normalizes to GLOBO; the active ficha still authorizes the route', () => {
+  const linerRoute = normalizeProductionRoute(['TELARES', 'Liner (Globo)', 'Corte'], 'ROLLO_TELA');
+  assert.deepEqual(linerRoute, ['TELARES', 'GLOBO', 'CORTE']);
+  assert.equal(assertRouteAllowedByCatalog(linerRoute, [['TELARES', 'GLOBO', 'CORTE']]), true);
+  assert.throws(
+    () => assertRouteAllowedByCatalog(linerRoute, [['TELARES', 'LAMINADO', 'CORTE']]),
+    (error) => error.statusCode === 400 && error.code === 'DEFAULT_ROUTE_NOT_ALLOWED',
+  );
+  for (const productKind of ['BANDA', 'CINTA']) {
     assert.throws(
       () => normalizeProductionRoute(['TELARES', 'GLOBO', 'CORTE'], productKind),
-      (error) => error.code === expectedCode,
+      (error) => error.code === 'INVALID_BANDA_CINTA_ROUTE',
     );
   }
 });

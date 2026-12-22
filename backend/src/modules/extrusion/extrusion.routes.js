@@ -168,6 +168,7 @@ router.get('/purge-materials/:materialId/lotes', extrusionController.getPurgeMat
 router.post('/queue/enqueue', requireActiveShift(), extrusionController.enqueueMix);
 router.get('/racks', extrusionController.getRacks);
 router.post('/racks', extrusionController.createRack);
+router.patch('/racks/:id/weigh', requireActiveShift({ allowExpired: true }), extrusionController.weighPtiRack);
 // Piso de formulas y edicion de indice de multiplicacion
 router.get('/floor-formulas', extrusionController.getExtrusionFormulas);
 router.post('/floor-formulas', requireExtrusionCatalogAdministrator, extrusionController.createFormula);

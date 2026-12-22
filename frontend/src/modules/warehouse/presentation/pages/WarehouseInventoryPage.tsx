@@ -55,7 +55,7 @@ export const WarehouseInventoryPage: React.FC = () => {
   const hasFilters = Boolean(search || tag || family || ranking);
   const clearFilters = () => { setSearch(''); setTag(''); setFamily(''); setRanking(''); setPage(1); };
 
-  const { data, isLoading, refetch, isRefetching } = useQuery({
+  const { data, isLoading, isError, isPlaceholderData, refetch, isRefetching } = useQuery({
     queryKey: ['warehouse', 'inventory', debouncedSearch, tag, family, ranking, page],
     queryFn: async () => {
       const response = await axiosClient.get('/warehouse/inventory', {
@@ -82,7 +82,17 @@ export const WarehouseInventoryPage: React.FC = () => {
               
               <div className="flex flex-wrap items-center gap-3 mt-3">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-foreground bg-secondary/50 px-2.5 py-1 rounded-md border border-border">
-                  <span>{total} Total en Stock</span>
+                  <span aria-live="polite">
+                    {isPlaceholderData
+                      ? 'Actualizando inventario…'
+                      : isLoading && !data
+                        ? 'Cargando existencias…'
+                        : isError && !data
+                          ? 'Inventario no disponible'
+                          : isError
+                            ? 'Datos anteriores en pantalla'
+                            : `${total} Total en Stock`}
+                  </span>
                 </div>
               </div>
             </div>
@@ -187,6 +197,23 @@ export const WarehouseInventoryPage: React.FC = () => {
       </div>
 
       <div className="flex-1 p-4 sm:p-6 overflow-auto">
+        {isError && (
+          <div role="alert" className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-foreground sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-bold">
+                {data ? 'No se pudo actualizar el inventario' : 'No se pudo cargar el inventario'}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {data
+                  ? 'Se conservan datos anteriores. Actualiza antes de realizar acciones sobre estas existencias.'
+                  : 'No se muestran las existencias como si estuvieran vacías.'}
+              </p>
+            </div>
+            <Button variant="outline" size="lg" onClick={() => refetch()} disabled={isRefetching} className="min-h-11">
+              Reintentar
+            </Button>
+          </div>
+        )}
         <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
           {/* Desktop Table View */}
           <div className="hidden md:block overflow-x-auto">
@@ -202,11 +229,17 @@ export const WarehouseInventoryPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {isLoading ? (
+                {isPlaceholderData || (isLoading && !data) ? (
                   <tr>
                     <td colSpan={allowCosts ? 6 : 5} className="py-12 text-center text-muted-foreground">
                       <Loader2 className="animate-spin mx-auto mb-4" size={32} />
-                      Cargando inventario...
+                      {isPlaceholderData ? 'Actualizando inventario…' : 'Cargando inventario…'}
+                    </td>
+                  </tr>
+                ) : isError && !data ? (
+                  <tr>
+                    <td colSpan={allowCosts ? 6 : 5} className="py-12 text-center text-muted-foreground">
+                      Inventario no disponible. Utiliza “Reintentar” para volver a consultar.
                     </td>
                   </tr>
                 ) : data?.items?.length === 0 ? (
@@ -243,6 +276,7 @@ export const WarehouseInventoryPage: React.FC = () => {
                             variant="secondary" 
                             size="icon" 
                             onClick={() => setSelectedInfoItem(item)}
+                            disabled={isError}
                             title="Ver detalles"
                           >
                             <Info size={16} />
@@ -251,6 +285,7 @@ export const WarehouseInventoryPage: React.FC = () => {
                             variant="destructive" 
                             size="sm"
                             onClick={() => setSelectedBajaItem({ ...item, amount: Number(item.warehouse_amount) })}
+                            disabled={isError}
                             className="whitespace-nowrap"
                           >
                             <ShieldAlert size={16} className="mr-1" /> {hasPermission('warehouse.dispose') || hasPermission('warehouse.waste') ? 'Dar de baja' : 'Solicitar baja'}
@@ -275,10 +310,14 @@ export const WarehouseInventoryPage: React.FC = () => {
           
           {/* Mobile Card View */}
           <div className="md:hidden flex flex-col gap-3 p-3 bg-secondary/5">
-            {isLoading ? (
+            {isPlaceholderData || (isLoading && !data) ? (
               <div className="py-12 text-center text-muted-foreground">
                 <Loader2 className="animate-spin mx-auto mb-4" size={32} />
-                Cargando inventario...
+                {isPlaceholderData ? 'Actualizando inventario…' : 'Cargando inventario…'}
+              </div>
+            ) : isError && !data ? (
+              <div className="py-12 text-center text-muted-foreground bg-card rounded-xl border border-border">
+                Inventario no disponible. Utiliza “Reintentar” para volver a consultar.
               </div>
             ) : data?.items?.length === 0 ? (
               <div className="py-12 text-center text-muted-foreground bg-card rounded-xl border border-border">
@@ -331,14 +370,14 @@ export const WarehouseInventoryPage: React.FC = () => {
                     
                     {expandedCardId === itemKey && (
                       <div className="flex flex-col gap-2 pb-1 animate-in fade-in slide-in-from-top-2 duration-200">
-                        {item.inventory_source !== 'SILO' && <Button variant="outline" size="sm" className="w-full justify-start h-10 bg-secondary/5" onClick={() => navigate(`/warehouse/materials/${materialId}/lotes`)}>
+                        {item.inventory_source !== 'SILO' && <Button variant="outline" size="sm" className="w-full justify-start h-10 bg-secondary/5" onClick={() => navigate(`/warehouse/materials/${materialId}/lotes`)} disabled={isError}>
                           <Layers size={16} className="mr-2 text-muted-foreground" /> Ver lotes
                         </Button>}
-                        <Button variant="secondary" size="sm" className="w-full justify-start h-10" onClick={() => setSelectedInfoItem(item)}>
+                        <Button variant="secondary" size="sm" className="w-full justify-start h-10" onClick={() => setSelectedInfoItem(item)} disabled={isError}>
                           <Info size={16} className="mr-2 text-muted-foreground" /> Detalles
                         </Button>
                         {isAdminAlm && Number(item.warehouse_amount) > 0 && (
-                          <Button variant="destructive" size="sm" className="w-full justify-start h-10 bg-red-600 hover:bg-red-700 text-white" onClick={() => setSelectedBajaItem({ ...item, amount: Number(item.warehouse_amount) })}>
+                          <Button variant="destructive" size="sm" className="w-full justify-start h-10 bg-red-600 hover:bg-red-700 text-white" onClick={() => setSelectedBajaItem({ ...item, amount: Number(item.warehouse_amount) })} disabled={isError}>
                             <ShieldAlert size={16} className="mr-2" /> Dar de baja
                           </Button>
                         )}
@@ -352,7 +391,7 @@ export const WarehouseInventoryPage: React.FC = () => {
           
 
           {/* Pagination Controls */}
-          {!isLoading && totalPages > 1 && (
+          {!isLoading && !isPlaceholderData && !isError && totalPages > 1 && (
             <div className="flex items-center justify-between px-4 py-3 border-t border-border bg-secondary/20">
               <span className="text-sm text-muted-foreground">
                 Mostrando {((page - 1) * pageSize) + 1} a {Math.min(page * pageSize, total)} de {total}

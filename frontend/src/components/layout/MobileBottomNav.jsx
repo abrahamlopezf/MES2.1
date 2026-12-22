@@ -57,10 +57,13 @@ const MobileBottomNav = () => {
 
   const visibleItems = items
     .filter((item) => {
-      if (isWarehouseUser && ['/roles', '/areas', '/reports'].includes(item.path)) {
+      if (isWarehouseUser && ['/areas', '/reports'].includes(item.path)) {
         return false;
       }
-      return hasPermission(item.permission);
+      if (isWarehouseUser && item.path === '/roles' && userRole !== 'ADMIN_ALM') {
+        return false;
+      }
+      return Array.isArray(item.permission) ? item.permission.some(hasPermission) : hasPermission(item.permission);
     })
     .sort((a, b) => a.priority - b.priority)
     .slice(0, 5);

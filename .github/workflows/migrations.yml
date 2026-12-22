@@ -52,15 +52,26 @@ jobs:
         working-directory: backend
         run: node --test test/envIsolationGuard.test.js
 
+      - name: Verify release migration selection
+        run: node --test .github/prepare-release-migrations.test.cjs
+
       - name: Install Frontend Dependencies & Build
         working-directory: frontend
+        env:
+          VITE_ENV: production
+          VITE_API_URL: https://traceflow-api-prod.onrender.com/api
+          VITE_ENABLE_MOCKING: 'false'
         run: npm ci && npm run build && npx vitest run
 
   migrate:
     name: Controlled Database Migration (${{ inputs.target_environment }})
-    if: github.event_name == 'workflow_dispatch' && inputs.confirm == 'EJECUTAR_MIGRACION'
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm == 'EJECUTAR_MIGRACION' && ((inputs.target_environment == 'production' && github.ref == 'refs/heads/main') || (inputs.target_environment == 'uat' && github.ref == 'refs/heads/uat'))
     needs: ci-verify
     environment: ${{ inputs.target_environment }}
+    concurrency:
+      group: traceflow-database-write
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -80,18 +91,40 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Prepare approved migrations for the certified commit
+        run: node ../.github/prepare-release-migrations.cjs
+        env:
+          APP_ENV: ${{ inputs.target_environment }}
+          APPROVED_CANDIDATE_MIGRATIONS: ${{ vars.APPROVED_CANDIDATE_MIGRATIONS }}
+          CERTIFIED_RELEASE_SHA: ${{ vars.CERTIFIED_RELEASE_SHA }}
+
       - name: Validate database state (MES/ERP Pre-check)
-        run: node src/scripts/validate-migration.js
+        run: |
+          node -e "const target=require('./src/config/dbGuard').assertExpectedRemoteDatabaseTarget(process.env,{requireMigrator:true}); console.log('Destino validado:', target.appEnv, target.host, target.database);"
+          node src/scripts/validate-migration.js
         env:
           APP_ENV: ${{ inputs.target_environment }}
           NODE_ENV: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MIGRATOR_DATABASE_URL: ${{ secrets.MIGRATOR_DATABASE_URL }}
+          CLIENT_URL: ${{ vars.CLIENT_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DATABASE_EXPECTED_APP_ENV: ${{ vars.DATABASE_EXPECTED_APP_ENV }}
+          DATABASE_EXPECTED_HOST: ${{ vars.DATABASE_EXPECTED_HOST }}
+          DATABASE_EXPECTED_NAME: ${{ vars.DATABASE_EXPECTED_NAME }}
 
       - name: Run migrations
-        run: npx sequelize-cli db:migrate --env ${{ inputs.target_environment }}
+        run: |
+          node -e "const target=require('./src/config/dbGuard').assertExpectedRemoteDatabaseTarget(process.env,{requireMigrator:true}); console.log('Destino validado:', target.appEnv, target.host, target.database);"
+          npx sequelize-cli db:migrate --env ${{ inputs.target_environment }} --migrations-path "$TRACEFLOW_MIGRATIONS_PATH"
         env:
           APP_ENV: ${{ inputs.target_environment }}
           NODE_ENV: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MIGRATOR_DATABASE_URL: ${{ secrets.MIGRATOR_DATABASE_URL }}
+          CLIENT_URL: ${{ vars.CLIENT_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DATABASE_EXPECTED_APP_ENV: ${{ vars.DATABASE_EXPECTED_APP_ENV }}
+          DATABASE_EXPECTED_HOST: ${{ vars.DATABASE_EXPECTED_HOST }}
+          DATABASE_EXPECTED_NAME: ${{ vars.DATABASE_EXPECTED_NAME }}
+          CERTIFIED_RELEASE_SHA: ${{ vars.CERTIFIED_RELEASE_SHA }}

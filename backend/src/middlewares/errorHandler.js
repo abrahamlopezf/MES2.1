@@ -1,10 +1,14 @@
 const { sendError } = require('../utils/apiResponse');
 
 const errorHandler = (err, req, res, next) => {
-  console.error('[Error Handler]', err);
-  try {
-    require('fs').writeFileSync('debug_error.txt', String(err.stack || err.message));
-  } catch (e) {}
+  console.error(JSON.stringify({
+    event: 'legacy_request_error',
+    type: String(err.name || 'Error').slice(0, 80),
+    code: String(err.code || 'UNCLASSIFIED').slice(0, 80),
+    statusCode: Number.isInteger(err.statusCode) ? err.statusCode : 500,
+    method: req.method,
+    path: req.path,
+  }));
 
   // Sequelize Errors
   if (err.name === 'SequelizeUniqueConstraintError') {

@@ -27,8 +27,15 @@ const { canViewCosts } = require('../../shared/security/accessRules');
 const normalizeViajeroQr = require('../../shared/utils/normalizeViajeroQr');
 const consumptionOrderService = require('../warehouse/consumptionOrder.service');
 const rollTransformation = require('../wip/rollTransformation');
+const {
+  findCatalogMasterSpecifications,
+  findCatalogMasterSpecificationById,
+} = require('./laminadoSpecificationCatalogReads');
+const buildRollSpecificationSnapshot = require('../wip/rollSpecificationSnapshot');
 const specificationCatalog = require('../wip/specificationCatalog');
 const telaresScrapObservationService = require('../wip/telaresScrapObservation.service');
+const { normalizeRollOutputs, hashTransformationRequest, idempotentResult, idempotencyInputQr, applyCostVisibility } = require('../wip/rollTransformationOutputs');
+const { executeMultiRollTransformation } = require('../wip/multiRollTransformation.service');
 const { normalizeProductionRoute, normalizeStageName } = require('../telares/productionRules');
 
 const ensureWarehouseRecipe = (spec) => {
@@ -83,6 +90,14 @@ function getLaminadoRouteState(roll) {
   }
 }
 
+async function requireConfiguredProcessArea(transaction) {
+  const query = { where: { code: 'LAMINADO' } };
+  if (transaction) query.transaction = transaction;
+  const area = await Area.findOne(query);
+  if (!area) throw Object.assign(new Error('No está configurada el área Laminado.'), { statusCode: 500, code: 'PROCESS_AREA_NOT_CONFIGURED' });
+  return area;
+}
+
 class LaminadoService {
   /**
    * Catálogo de Especificaciones / Fórmulas de Recubrimiento de Laminado
@@ -90,8 +105,7 @@ class LaminadoService {
   async getSpecifications(currentUser = null) {
     const allowCosts = canViewCosts(currentUser);
 
-    const specs = await LaminadoSpecification.findAll({
-      where: { is_catalog_master: true },
+    const specs = await findCatalogMasterSpecifications(LaminadoSpecification, {
       order: [['code', 'ASC']],
       include: [
         {
@@ -128,7 +142,7 @@ class LaminadoService {
   }
 
   async getSpecificationById(id, currentUser = null) {
-    const spec = await LaminadoSpecification.findByPk(id, {
+    const spec = await findCatalogMasterSpecificationById(LaminadoSpecification, id, {
       include: [
         {
           model: LaminadoSpecificationMaterial,
@@ -191,6 +205,7 @@ class LaminadoService {
    */
   async getWipSummary(currentUser = null, { transaction } = {}) {
     const allowCosts = canViewCosts(currentUser);
+    const laminadoArea = await requireConfiguredProcessArea(transaction);
 
     // 1. Rollos pendientes de Laminado. La etapa actual por sí sola no basta:
     // los rollos transformados conservan current_stage='LAMINADO', pero ya
@@ -221,9 +236,9 @@ class LaminadoService {
     const rollsInFloor = rolls.filter((r) => r.current_stage === 'LAMINADO' || pickedRollIds.has(Number(r.id)));
     const rollsIncoming = rolls.filter((r) => r.current_stage !== 'LAMINADO' && requestedRollIds.has(Number(r.id)));
 
-    // 2. Materiales de Almacén en Custodia de Laminado (area_id = 4)
+    // 2. Materiales de Almacén en custodia del área identificada por su código.
     const warehouseWip = await WipInventory.findAll({
-      where: { area_id: 4, amount: { [Op.gt]: 0 } },
+      where: { area_id: laminadoArea.id, amount: { [Op.gt]: 0 } },
       include: [
         {
           model: Material,
@@ -344,7 +359,7 @@ class LaminadoService {
         return item;
       }),
       scrap_logs: (await AreaProcessScrapLog.findAll({
-        where: { area_id: 4 },
+        where: { area_id: laminadoArea.id },
         include: [
           { model: QrCode, as: 'sourceQr', attributes: ['qr_code'] },
           { model: QrCode, as: 'outputQr', attributes: ['qr_code'] },
@@ -385,6 +400,7 @@ class LaminadoService {
     if (!roll) {
       throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
     }
+    const laminadoArea = await requireConfiguredProcessArea();
     if (roll.current_stage === 'TELARES') {
       const picked = await CorteLaminadoOrderItem.findOne({ where: { roll_id: roll.id, status: 'PICKED' } });
       if (!picked) throw Object.assign(new Error('Primero Laminado debe confirmar con el QR la recogida del rollo solicitado por Corte.'), { statusCode: 409, code: 'CORTE_ORDER_PICKUP_REQUIRED' });
@@ -393,8 +409,8 @@ class LaminadoService {
       throw Object.assign(new Error('Este rollo no está encaminado a Laminado como siguiente etapa.'), { statusCode: 409, code: 'AREA_NOT_IN_ROUTE' });
     }
 
-    const allSpecs = await LaminadoSpecification.findAll({
-      where: { is_active: true },
+    const allSpecs = await findCatalogMasterSpecifications(LaminadoSpecification, {
+      activeOnly: true,
       include: [
         {
           model: LaminadoSpecificationMaterial,
@@ -423,7 +439,7 @@ class LaminadoService {
     if (!selectedSpec.is_active) throw Object.assign(new Error('La especificación seleccionada está inactiva.'), { statusCode: 400 });
     const rollMeters = Number(roll.meters || 0);
     const rollWeight = Number(roll.weight_kg || 0);
-    const assessment = await rollTransformation.assessWip({ spec: selectedSpec, meters: rollMeters, areaId: 4 });
+    const assessment = await rollTransformation.assessWip({ spec: selectedSpec, meters: rollMeters, areaId: laminadoArea.id });
 
     return {
       roll: {
@@ -449,6 +465,7 @@ class LaminadoService {
       },
       compatible_specifications: compatibleSpecs.map((s) => ({
         id: s.id,
+        max_outputs_per_input: Number(s.loom_roll_requirements?.max_outputs_per_input || 1),
         code: s.code,
         name: s.name,
         process_type: s.process_type,
@@ -466,8 +483,9 @@ class LaminadoService {
     if (!roll) {
       throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
     }
+    const laminadoArea = await requireConfiguredProcessArea();
 
-    const spec = await LaminadoSpecification.findByPk(specification_id, {
+    const spec = await findCatalogMasterSpecificationById(LaminadoSpecification, specification_id, {
       include: [{ model: LaminadoSpecificationMaterial, as: 'materials', include: [{ model: Material, as: 'material', attributes: ['id', 'name', 'internal_code', 'family_id', 'base_unit_id'] }] }],
     });
     if (!spec) {
@@ -486,7 +504,7 @@ class LaminadoService {
       const picked = await CorteLaminadoOrderItem.findOne({ where: { roll_id: roll.id, status: 'PICKED' } });
       if (!picked) throw Object.assign(new Error('Primero confirma la recogida física del rollo en Laminado.'), { statusCode: 409, code: 'CORTE_ORDER_PICKUP_REQUIRED' });
     }
-    const assessment = await rollTransformation.assessWip({ spec, meters: Number(roll.meters), areaId: 4 });
+    const assessment = await rollTransformation.assessWip({ spec, meters: Number(roll.meters), areaId: laminadoArea.id });
     const requested = new Map(missing_materials.map((item) => [Number(item.material_id), Number(item.missing_kg)]));
     if (requested.size !== assessment.missing_materials.length || assessment.missing_materials.some((item) => Math.abs((requested.get(item.material_id) ?? -1) - item.missing_kg) > 0.001)) {
       throw Object.assign(new Error('Los faltantes enviados cambiaron. Actualiza la evaluación WIP antes de solicitar a Almacén.'), { statusCode: 409, code: 'WIP_ASSESSMENT_STALE' });
@@ -513,7 +531,7 @@ class LaminadoService {
 
     const order = await consumptionOrderService.createOrder({
       requested_by: user_id,
-      requesting_area_id: 4, // Laminado
+      requesting_area_id: laminadoArea.id,
       items,
       notes: orderNotes,
     });
@@ -563,6 +581,8 @@ class LaminadoService {
       };
     }
 
+    const laminadoArea = await requireConfiguredProcessArea(transaction);
+
     const targetArea = 'LAMINADO';
     const routeState = getLaminadoRouteState(roll);
     const route = routeState?.route || roll.route || [];
@@ -579,7 +599,6 @@ class LaminadoService {
           message: 'Este rollo requiere una orden de Corte y que Laminado confirme su recogida física en Telares antes de recibirlo.',
         };
       }
-      const laminadoArea = await Area.findOne({ where: { code: 'LAMINADO' }, transaction });
       const sourceQr = await QrCode.findByPk(roll.virgin_qr_code_id, { transaction });
       const sourceTraceable = sourceQr ? await TraceableItem.findOne({ where: { qr_code_id: sourceQr.id }, transaction }) : null;
       if (!laminadoArea || Number(sourceTraceable?.current_area_id) !== Number(laminadoArea.id)) return { is_allowed: false, error_code: 'ROLL_NOT_IN_LAMINADO_WIP', message: 'La custodia del QR no está en el WIP de Laminado. Confirma la recogida del rollo desde Telares.' };
@@ -600,7 +619,7 @@ class LaminadoService {
         viajero_roll_id: roll.id,
         from_stage: roll.current_stage,
         to_stage: targetArea,
-        area_id: 4,
+        area_id: laminadoArea.id,
         operator_id: operator_id || null,
         action: 'BLOQUEO_RUTEO_INVALIDO',
         notes: `Intento de escaneo no autorizado en LAMINADO. Ruta oficial: ${route.join(' -> ')}`,
@@ -626,7 +645,7 @@ class LaminadoService {
         viajero_roll_id: roll.id,
         from_stage: roll.current_stage,
         to_stage: targetArea,
-        area_id: 4,
+        area_id: laminadoArea.id,
         operator_id: operator_id || null,
         action: 'BLOQUEO_RUTEO_INVALIDO',
         notes: `Intento fuera de secuencia a LAMINADO. Estado actual: ${roll.current_stage}; se esperaba ${routeState.previousStage} → LAMINADO.`,
@@ -647,8 +666,8 @@ class LaminadoService {
     }
 
     // Rollo válido para recibir y procesar en Laminado
-    const allSpecs = await LaminadoSpecification.findAll({
-      where: { is_active: true },
+    const allSpecs = await findCatalogMasterSpecifications(LaminadoSpecification, {
+      activeOnly: true,
       include: [{ model: LaminadoSpecificationMaterial, as: 'materials', include: [{ model: Material, as: 'material', attributes: ['id', 'name', 'internal_code', 'family_id', 'base_unit_id'] }] }],
       order: [['code', 'ASC']],
       transaction,
@@ -664,7 +683,6 @@ class LaminadoService {
       };
     }
 
-    const previewNewQr = `${roll.roll_code}-LAM`;
     const allowCosts = canViewCosts(currentUser);
 
     return {
@@ -685,13 +703,15 @@ class LaminadoService {
       },
       compatible_specifications: compatibleSpecs.map((s) => ({
         id: s.id,
+        max_outputs_per_input: Number(s.loom_roll_requirements?.max_outputs_per_input || 1),
         code: s.code,
         name: s.name,
         process_type: s.process_type,
         coating_grammage_g_per_m2: Number(s.coating_grammage_g_per_m2 || 0),
         cost_transformation_index: allowCosts ? Number(s.cost_transformation_index) : null,
       })),
-      preview_new_qr: previewNewQr,
+      preview_new_qr: null,
+      requires_virgin_qr: true,
     };
   }
 
@@ -702,7 +722,7 @@ class LaminadoService {
    * - Genera y asigna el NUEVO QR al rollo (${roll_code}-LAM)
    * - Actualiza etapa y Kardex de enrutamiento
    */
-  async transformRoll({ roll_id, specification_id, meters_out, weight_out_kg, scrap_meters = 0, scrap_weight_kg, scrap_reason, virgin_qr_code, operator_id, currentUser = null, notes }) {
+  async transformRoll({ roll_id, specification_id, meters_out, weight_out_kg, outputs, idempotency_key, scrap_meters = 0, scrap_weight_kg, scrap_reason, virgin_qr_code, operator_id, currentUser = null, notes }) {
     const allowCosts = canViewCosts(currentUser);
 
     return await sequelize.transaction(async (t) => {
@@ -716,10 +736,21 @@ class LaminadoService {
         throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
       }
 
+      const idempotencyKey = String(idempotency_key || '').trim();
+      const idempotencyInputs = Array.isArray(outputs) ? outputs : [{ virgin_qr_code, meters_out, weight_out_kg }];
+      const inputQrCode = idempotencyInputQr(roll.stages_history, idempotencyKey, roll.qr_code);
+      const requestHash = hashTransformationRequest({
+        roll_id, input_qr_code: inputQrCode, specification_id,
+        outputs: idempotencyInputs, scrap_meters, scrap_weight_kg, scrap_reason, notes,
+      });
+      const replay = idempotentResult(roll.stages_history, idempotencyKey, requestHash, operator_id);
+      if (replay) return applyCostVisibility(replay, allowCosts);
+
       const routeState = getLaminadoRouteState(roll);
       if (!routeState || !routeState.isNext || !routeState.isAtPreviousStage || roll.status === 'TRANSFORMADO' || !roll.is_active) {
         throw Object.assign(new Error(`El rollo no está autorizado para transformación en LAMINADO. Siguiente etapa oficial: ${roll.next_allowed_stage}`), { statusCode: 400 });
       }
+      const laminadoArea = await requireConfiguredProcessArea(t);
       let pickedOrderItem = null;
       if (roll.current_stage === 'TELARES') {
         pickedOrderItem = await CorteLaminadoOrderItem.findOne({
@@ -731,13 +762,12 @@ class LaminadoService {
           lock: { level: t.LOCK.UPDATE, of: CorteLaminadoOrderItem },
         });
         if (!pickedOrderItem) throw Object.assign(new Error('Laminado no puede transformar este rollo hasta que exista una orden de Corte y se confirme su recogida en Telares.'), { statusCode: 409, code: 'CORTE_ORDER_PICKUP_REQUIRED' });
-        const laminadoArea = await Area.findOne({ where: { code: 'LAMINADO' }, transaction: t });
         const sourceQr = await QrCode.findByPk(roll.virgin_qr_code_id, { transaction: t, lock: t.LOCK.UPDATE });
         const sourceTraceable = sourceQr ? await TraceableItem.findOne({ where: { qr_code_id: sourceQr.id }, transaction: t, lock: t.LOCK.UPDATE }) : null;
         if (!laminadoArea || Number(sourceTraceable?.current_area_id) !== Number(laminadoArea.id)) throw Object.assign(new Error('El QR debe estar bajo custodia del WIP de Laminado antes de transformar.'), { statusCode: 409, code: 'ROLL_NOT_IN_LAMINADO_WIP' });
       }
 
-      const spec = await LaminadoSpecification.findByPk(specification_id, {
+      const spec = await findCatalogMasterSpecificationById(LaminadoSpecification, specification_id, {
         include: [
           {
             model: LaminadoSpecificationMaterial,
@@ -758,19 +788,32 @@ class LaminadoService {
         throw Object.assign(new Error('La especificación está inactiva o no es compatible con el rollo.'), { statusCode: 409, code: 'SPEC_NOT_COMPATIBLE' });
       }
 
-      const outMeters = Number(meters_out || roll.meters);
-      const outWeight = Number(weight_out_kg || roll.weight_kg);
       const scrapMeters = Number(scrap_meters || 0);
-      const processedMeters = Number((outMeters + scrapMeters).toFixed(2));
       const telaresScrapObservations = await telaresScrapObservationService.listForRoll(roll.id, t);
       const telaresScrapMeters = Number(telaresScrapObservations.reduce((sum, item) => sum + Number(item.scrap_meters), 0).toFixed(2));
       const telaresScrapWeightKg = Number(telaresScrapObservations.reduce((sum, item) => sum + Number(item.estimated_weight_kg), 0).toFixed(3));
-
       const scrapWeight = scrap_weight_kg === undefined || scrap_weight_kg === '' ? null : Number(scrap_weight_kg);
+      const outputPlan = normalizeRollOutputs({
+        specification: spec,
+        outputs,
+        virgin_qr_code,
+        meters_out: meters_out == null ? roll.meters : meters_out,
+        weight_out_kg: weight_out_kg == null ? roll.weight_kg : weight_out_kg,
+        input_meters: Number(roll.meters),
+        input_weight_kg: Number(roll.weight_kg),
+        scrap_meters: scrapMeters,
+        telares_scrap_meters: telaresScrapMeters,
+      });
+      const outMeters = outputPlan.total_meters_out;
+      const outWeight = outputPlan.total_weight_out_kg;
+      const processedMeters = Number((outMeters + scrapMeters).toFixed(2));
+      if (outputPlan.output_count > 1 && !idempotencyKey) {
+        throw Object.assign(new Error('La transformación de varios rollos requiere una clave de reintento.'), { statusCode: 400, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+      }
       if (!(outMeters > 0) || !(outWeight > 0) || !Number.isFinite(scrapMeters) || scrapMeters < 0 || (scrapWeight !== null && (!Number.isFinite(scrapWeight) || scrapWeight < 0 || scrapWeight > Number(roll.weight_kg) + 0.01)) || Math.abs(processedMeters + telaresScrapMeters - Number(roll.meters)) > 0.02) {
         throw Object.assign(new Error(`La producción buena (${outMeters} m), merma de proceso (${scrapMeters} m) y defecto de Telares (${telaresScrapMeters} m) deben cubrir ${roll.meters} m de entrada.`), { statusCode: 400, code: 'PROCESS_METER_BALANCE' });
       }
-      const { consumed: consumedMaterialsSummary, sourceQrConsumptions, materialCost: totalStageMaterialCost } = await rollTransformation.consumeWip({ spec, meters: processedMeters, areaId: 4, transaction: t, performedBy: operator_id });
+      const { consumed: consumedMaterialsSummary, sourceQrConsumptions, materialCost: totalStageMaterialCost } = await rollTransformation.consumeWip({ spec, meters: processedMeters, areaId: laminadoArea.id, transaction: t, performedBy: operator_id });
 
       // 2. Calcular Nuevo Costo Transformado
       const previousCost = Number(roll.calculated_roll_cost || 0);
@@ -778,7 +821,7 @@ class LaminadoService {
       const newTransformedCost = Number(((previousCost + totalStageMaterialCost) * transformationIndex).toFixed(4));
 
       // 3. Generar Nuevo QR para el Rollo Transformado
-      const newQrCodeString = String(virgin_qr_code || '').trim().toUpperCase();
+      const newQrCodeString = outputPlan.outputs[0].virgin_qr_code;
       if (!newQrCodeString) throw Object.assign(new Error('Escanea un QR virgen de Laminado para identificar el rollo terminado.'), { statusCode: 400, code: 'LAMINADO_OUTPUT_VIRGIN_QR_REQUIRED' });
       const route = routeState.route;
       const lamIdx = route.indexOf('LAMINADO');
@@ -787,11 +830,19 @@ class LaminadoService {
       const isAwaitingSale = nextStage === 'VENTA';
       const isRouteComplete = nextStage === 'TERMINADO' || isAwaitingSale;
 
-      const laminadoArea = await Area.findOne({ where: { code: 'LAMINADO' }, transaction: t });
       const corteArea = await Area.findOne({ where: { code: 'CORTE' }, transaction: t });
-      if (!laminadoArea) throw Object.assign(new Error('No está configurada el área Laminado.'), { statusCode: 500 });
       const outputArea = laminadoArea;
       if (isAwaitingCutDispatch && !corteArea) throw Object.assign(new Error('No está configurada el área Corte para recibir el PTI laminado.'), { statusCode: 500 });
+      if (outputPlan.output_count > 1) {
+        return executeMultiRollTransformation({
+          transaction: t, roll, spec, areaCode: 'LAMINADO', areaId: laminadoArea.id, outputs: outputPlan.outputs,
+          nextStage, isAwaitingSale, isAwaitingCutDispatch, isRouteComplete, pickedOrderItem,
+          sourceQrConsumptions, consumedMaterialsSummary: applyCostVisibility({ consumed_materials: consumedMaterialsSummary }, allowCosts).consumed_materials, processedMeters, scrapMeters, scrapWeightKg: scrapWeight,
+          scrapReason: scrap_reason, telaresScrapObservations, telaresScrapMeters, telaresScrapWeightKg,
+          operatorId: operator_id, notes, idempotencyKey, requestHash, newTransformedCost,
+          totalStageMaterialCost, previousCost, allowCosts,
+        });
+      }
       const qrRecord = await QrCode.findOne({ where: { qr_code: newQrCodeString }, transaction: t, lock: t.LOCK.UPDATE });
       const virginStatuses = new Set(['UNASSIGNED', 'ASSIGNED', 'GENERATED', 'AVAILABLE']);
       if (!qrRecord || !qrRecord.is_active || Number(qrRecord.assigned_area_id) !== Number(laminadoArea.id) || !virginStatuses.has(String(qrRecord.status || '').toUpperCase()) || qrRecord.entity_type || qrRecord.entity_id) {
@@ -800,18 +851,19 @@ class LaminadoService {
       const preexistingTraceable = await TraceableItem.findOne({ where: { qr_code_id: qrRecord.id }, transaction: t, lock: t.LOCK.UPDATE });
       if (preexistingTraceable) throw Object.assign(new Error('El QR ya tiene trazabilidad y no puede reutilizarse.'), { statusCode: 409, code: 'LAMINADO_OUTPUT_QR_ALREADY_USED' });
 
+      const specificationSnapshot = buildRollSpecificationSnapshot(spec, 'LAMINADO', roll.route);
       const outputTraceable = await TraceableItem.create({
         qr_code_id: qrRecord.id,
         item_type: isRouteComplete ? 'FINISHED_PRODUCT' : 'INTERMEDIATE_PRODUCT',
         product_name: spec.output_product_name,
-        origin_area_id: 4,
+        origin_area_id: laminadoArea.id,
         current_area_id: outputArea.id,
         quantity_initial: outWeight,
         quantity_current: outWeight,
         unit: 'KG',
         status: isAwaitingSale ? 'PENDIENTE_VENTA' : isAwaitingCutDispatch ? 'PENDIENTE_TRANSFERENCIA' : 'DISPONIBLE',
         location: isAwaitingSale ? 'En espera de Venta' : isAwaitingCutDispatch ? 'Laminado · pendiente de despacho a Corte' : 'WIP Laminado',
-        metadata: { output_pti_code: spec.output_pti_code, specification_id: spec.id, specification_code: spec.code, meters: outMeters, scrap_meters: scrapMeters, commercial_status: isAwaitingSale ? 'EN_ESPERA_DE_VENTA' : null },
+        metadata: { output_pti_code: spec.output_pti_code, specification_id: spec.id, specification_code: spec.code, meters: outMeters, scrap_meters: scrapMeters, configuration_snapshot: specificationSnapshot, commercial_status: isAwaitingSale ? 'EN_ESPERA_DE_VENTA' : null },
         created_by: operator_id || null,
       }, { transaction: t });
       await TraceabilityMovement.create({ traceable_item_id: outputTraceable.id, qr_code_id: qrRecord.id, movement_type: 'GENERACION_INTERMEDIA', from_area_id: laminadoArea.id, to_area_id: laminadoArea.id, quantity: outWeight, unit: 'KG', balance_after: outWeight, reference_folio: spec.code, notes: isAwaitingSale ? `PTI laminado generado; queda bloqueado en espera de Venta: ${spec.output_pti_code}` : isAwaitingCutDispatch ? `PTI laminado generado; requiere confirmación de despacho y recepción en Corte: ${spec.output_pti_code}` : `Generación de PTI ${spec.output_pti_code} en Laminado`, metadata: { output_qr: newQrCodeString, meters: outMeters, specification_code: spec.code, next_allowed_stage: nextStage, commercial_status: isAwaitingSale ? 'EN_ESPERA_DE_VENTA' : null }, performed_by: operator_id || null }, { transaction: t });
@@ -825,7 +877,7 @@ class LaminadoService {
         quantity_used: source.quantity_used_kg,
         quantity_generated: Number((outWeight * source.quantity_used_kg / Math.max(consumedKg, 0.001)).toFixed(3)),
         scrap_quantity: scrapWeight > 0 ? Number((scrapWeight * source.quantity_used_kg / Math.max(consumedKg, 0.001)).toFixed(3)) : 0,
-        unit: 'KG', process_area_id: 4,
+        unit: 'KG', process_area_id: laminadoArea.id,
         notes: `Consumo de ${source.qr_code} para ${spec.output_pti_code}`,
         metadata: { material_id: source.material_id, specification_code: spec.code, processed_meters: processedMeters },
         created_by: operator_id || null,
@@ -834,16 +886,16 @@ class LaminadoService {
       if (previousQr) {
         const previousTraceable = await TraceableItem.findOne({ where: { qr_code_id: previousQr.id }, transaction: t, lock: t.LOCK.UPDATE });
         if (previousTraceable) {
-          await TraceabilityLink.create({ parent_traceable_item_id: previousTraceable.id, child_traceable_item_id: outputTraceable.id, parent_qr_code_id: previousQr.id, child_qr_code_id: qrRecord.id, link_type: 'TRANSFORMACION', quantity_used: Number(roll.weight_kg), quantity_generated: outWeight, scrap_quantity: Number((Number(scrap_weight_kg || 0) + telaresScrapWeightKg).toFixed(3)), unit: 'KG', process_area_id: 4, notes: `Transformación de rollo en LAMINADO; PTI ${spec.output_pti_code}`, metadata: { input_meters: Number(roll.meters), good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_observation_ids: telaresScrapObservations.map((item) => item.id), scrap_reason: scrap_reason || null }, created_by: operator_id || null }, { transaction: t });
+          await TraceabilityLink.create({ parent_traceable_item_id: previousTraceable.id, child_traceable_item_id: outputTraceable.id, parent_qr_code_id: previousQr.id, child_qr_code_id: qrRecord.id, link_type: 'TRANSFORMACION', quantity_used: Number(roll.weight_kg), quantity_generated: outWeight, scrap_quantity: Number((Number(scrap_weight_kg || 0) + telaresScrapWeightKg).toFixed(3)), unit: 'KG', process_area_id: laminadoArea.id, notes: `Transformación de rollo en LAMINADO; PTI ${spec.output_pti_code}`, metadata: { input_meters: Number(roll.meters), good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_observation_ids: telaresScrapObservations.map((item) => item.id), scrap_reason: scrap_reason || null }, created_by: operator_id || null }, { transaction: t });
           previousTraceable.quantity_current = 0;
           previousTraceable.status = 'CONSUMIDO';
           await previousTraceable.save({ transaction: t });
-          await TraceabilityMovement.create({ traceable_item_id: previousTraceable.id, qr_code_id: previousQr.id, movement_type: 'CONSUMO_PROCESO', from_area_id: 4, to_area_id: 4, quantity: Number(roll.weight_kg), unit: 'KG', balance_after: 0, reference_folio: spec.code, notes: `Transformado a PTI ${spec.output_pti_code}`, metadata: { output_qr: newQrCodeString, good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_weight_estimated_kg: telaresScrapWeightKg }, performed_by: operator_id || null }, { transaction: t });
+          await TraceabilityMovement.create({ traceable_item_id: previousTraceable.id, qr_code_id: previousQr.id, movement_type: 'CONSUMO_PROCESO', from_area_id: laminadoArea.id, to_area_id: laminadoArea.id, quantity: Number(roll.weight_kg), unit: 'KG', balance_after: 0, reference_folio: spec.code, notes: `Transformado a PTI ${spec.output_pti_code}`, metadata: { output_qr: newQrCodeString, good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_weight_estimated_kg: telaresScrapWeightKg }, performed_by: operator_id || null }, { transaction: t });
         }
       }
       if (scrapMeters > 0 || Number(scrap_weight_kg || 0) > 0) {
         if (!previousQr) throw Object.assign(new Error('No se pudo identificar el QR de origen para registrar la merma.'), { statusCode: 409 });
-        await AreaProcessScrapLog.create({ area_id: 4, viajero_roll_id: roll.id, source_qr_code_id: previousQr.id, output_qr_code_id: qrRecord.id, output_pti_code: spec.output_pti_code, specification_code: spec.code, processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, good_weight_kg: outWeight, scrap_weight_kg: scrapWeight, reason: scrap_reason || null, notes: notes || null, recorded_by: operator_id || null }, { transaction: t });
+        await AreaProcessScrapLog.create({ area_id: laminadoArea.id, viajero_roll_id: roll.id, source_qr_code_id: previousQr.id, output_qr_code_id: qrRecord.id, output_pti_code: spec.output_pti_code, specification_code: spec.code, processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, good_weight_kg: outWeight, scrap_weight_kg: scrapWeight, reason: scrap_reason || null, notes: notes || null, recorded_by: operator_id || null }, { transaction: t });
       }
 
       // 4. Determinar siguiente estación oficial
@@ -858,6 +910,7 @@ class LaminadoService {
         new_qr_code: newQrCodeString,
         specification_id: spec.id,
         specification_code: spec.code,
+        configuration_snapshot: specificationSnapshot,
         meters_in: Number(roll.meters),
         processed_meters: processedMeters,
         scrap_meters: scrapMeters,
@@ -912,7 +965,7 @@ class LaminadoService {
           viajero_roll_id: roll.id,
           from_stage: fromStage,
           to_stage: 'LAMINADO',
-          area_id: 4,
+          area_id: laminadoArea.id,
           operator_id: operator_id,
           action: 'TRANSFORMACION_AREA',
           meters_in: roll.meters,
@@ -930,7 +983,7 @@ class LaminadoService {
         notes: `PTI laminado ${spec.output_pti_code} queda en custodia de Laminado, bloqueado en espera de Venta. QR ${newQrCodeString}.`,
       }, { transaction: t });
 
-      return {
+      const result = {
         success: true,
         roll: {
           id: roll.id,
@@ -945,7 +998,7 @@ class LaminadoService {
         },
         new_qr_code: newQrCodeString,
         new_transformed_cost: allowCosts ? newTransformedCost : null,
-        consumed_materials: consumedMaterialsSummary,
+        consumed_materials: applyCostVisibility({ consumed_materials: consumedMaterialsSummary }, allowCosts).consumed_materials,
         scrap: { processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, scrap_weight_kg: scrap_weight_kg == null ? null : Number(scrap_weight_kg) },
         message: isAwaitingCutDispatch
           ? `Rollo laminado. Escanea ${newQrCodeString} para confirmar la salida a Corte; Corte deberá escanearlo al recibirlo.`
@@ -953,6 +1006,14 @@ class LaminadoService {
             ? `Rollo laminado y bloqueado en espera de Venta. QR asignado: ${newQrCodeString}. No puede transferirse a otra área.`
             : `✔ Rollo transformado exitosamente en LAMINADO. Nuevo QR asignado: ${newQrCodeString}`,
       };
+      if (idempotencyKey) {
+        const entry = history[history.length - 1];
+        entry.idempotency_key = idempotencyKey;
+        entry.idempotency_payload_hash = requestHash;
+        entry.idempotent_result = result;
+        await roll.update({ stages_history: history }, { transaction: t });
+      }
+      return result;
     });
   }
 }

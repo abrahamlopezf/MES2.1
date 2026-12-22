@@ -13,6 +13,7 @@ const {
   estimateBomFabricWeightKg,
   getTelaresPtiCatalogQr,
   assertPtiIncludedInBom,
+  assertRouteAllowedByCatalog,
 } = require('./productionRules');
 const {
   sequelize,
@@ -49,6 +50,12 @@ const {
   Silo,
   Extruder,
 } = require('../../database/models');
+const {
+  calculateSpoolNetWeightKg,
+  normalizeRackTransfers,
+  resolvePtiWeightProfile,
+  splitSpoolsByDestination,
+} = require('../extrusion/rules/ptiWeightProfile');
 
 const DIRECT_EXTRUSION_PTI_ROUTES = new Set(['CORTE_BANDA', 'CORTE_CINTA', 'ALMACEN', 'VENTA']);
 const isDirectExtrusionPtiRoute = (rack) => {
@@ -268,6 +275,7 @@ class TelaresService {
 
   async getPtiTransferMode(transaction = null) {
     const setting = await SystemSetting.findByPk('telares.pti_transfer_mode', {
+      attributes: ['key', 'value'],
       ...(transaction ? { transaction } : {}),
       ...(transaction?.LOCK ? { lock: transaction.LOCK.UPDATE } : {}),
     });
@@ -279,11 +287,11 @@ class TelaresService {
     if (!clean) return null;
     return PtiRack.findOne({
       where: { [Op.or]: [{ qr_code: clean }, { rack_code: clean }] },
-      attributes: ['id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id', 'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'created_at'],
+      attributes: ['id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id', 'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'tare_weight_kg', 'weighed_gross_weight_kg', 'weighed_material_net_weight_kg', 'weighed_quantity_spools', 'weighed_at', 'created_at'],
       include: [{
         model: PtiProduct,
         as: 'currentPtiProduct',
-        attributes: ['id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code'],
+        attributes: ['id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'unit_weight_kg', 'empty_spool_weight_kg', 'unit_weight_includes_spool_tare', 'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code'],
         required: false,
       }],
     });
@@ -296,15 +304,44 @@ class TelaresService {
         custody_shift_session_id: null,
         [Op.or]: [{ destination_route: null }, { destination_route: { [Op.in]: ['TELARES_ROLLO', 'TELARES_BANDA'] } }],
       },
-      attributes: ['id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id', 'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'created_at'],
+      attributes: ['id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id', 'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'tare_weight_kg', 'weighed_gross_weight_kg', 'weighed_material_net_weight_kg', 'weighed_quantity_spools', 'weighed_at', 'created_at'],
       include: [{
         model: PtiProduct,
         as: 'currentPtiProduct',
-        attributes: ['id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code'],
+        attributes: ['id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'unit_weight_kg', 'empty_spool_weight_kg', 'unit_weight_includes_spool_tare', 'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code'],
         required: false,
       }],
       order: [['created_at', 'ASC'], ['id', 'ASC']],
-    }).then((racks) => racks.filter(isRackAuthorizedForTelares));
+    }).then((racks) => racks.filter(isRackAuthorizedForTelares).map((rack) => {
+      const plain = rack.toJSON();
+      let profile = { configured: false, netUnitWeightKg: null };
+      try {
+        profile = resolvePtiWeightProfile({
+          unitWeightKg: plain.currentPtiProduct?.unit_weight_kg,
+          emptySpoolWeightKg: plain.currentPtiProduct?.empty_spool_weight_kg,
+          unitWeightIncludesSpoolTare: plain.currentPtiProduct?.unit_weight_includes_spool_tare,
+        });
+      } catch {
+        // The transfer command reports profile errors; the listing stays usable.
+      }
+      const quantity = Number(plain.current_quantity || 0);
+      const weighingMatchesBalance = plain.weighed_at != null
+        && Number(plain.weighed_quantity_spools) === quantity
+        && Number(plain.weighed_material_net_weight_kg) > 0;
+      const estimatedNet = profile.configured
+        ? Number((quantity * Number(profile.netUnitWeightKg)).toFixed(3))
+        : null;
+      return {
+        ...plain,
+        net_weight_kg: weighingMatchesBalance ? Number(plain.weighed_material_net_weight_kg) : estimatedNet,
+        gross_weight_kg: weighingMatchesBalance ? Number(plain.weighed_gross_weight_kg) : null,
+        weighing_matches_balance: weighingMatchesBalance,
+        weight_source: weighingMatchesBalance ? 'BASCULA' : profile.configured ? 'ESTIMADO_ESTANDAR' : 'PENDIENTE',
+        currentPtiProduct: plain.currentPtiProduct
+          ? { ...plain.currentPtiProduct, net_unit_weight_kg: profile.configured ? Number(profile.netUnitWeightKg) : null }
+          : null,
+      };
+    }));
   }
 
   async setPtiTransferMode(mode, userId = null) {
@@ -711,14 +748,32 @@ class TelaresService {
    * La modalidad vigente define si se admite transferencia parcial desde rack o transferencia íntegra desde carrito.
    * En ambos modos el débito del origen, el ingreso al WIP del telar y el movimiento de trazabilidad son atómicos.
    */
-  async loadLoomCreel({ loom_id, rack_id, spools_to_load, scanned_qr, operator_id, bom_id }) {
+  async loadLoomCreel({ loom_id, rack_id, rack_transfers, spools_to_load, scanned_qr, operator_id, bom_id }) {
     const t = await sequelize.transaction();
     try {
       const configuredTransferMode = await this.getPtiTransferMode(t);
       const loom = await Loom.findByPk(loom_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (!loom) throw new Error(`Telar ID ${loom_id} no encontrado.`);
 
-      const rack = await PtiRack.findByPk(rack_id, {
+      const transferInputs = rack_transfers == null
+        ? [{ rackId: Number(rack_id), scannedQr: String(scanned_qr || '').trim(), spools: spools_to_load == null ? null : Number(spools_to_load) }]
+        : normalizeRackTransfers(rack_transfers);
+      if (!transferInputs.length) throw Object.assign(new Error('Escanea al menos un rack para transferir material.'), { statusCode: 400, code: 'PTI_RACK_TRANSFERS_REQUIRED' });
+      if (transferInputs.some((row) => !Number.isInteger(row.rackId) || row.rackId <= 0 || !row.scannedQr)) {
+        throw Object.assign(new Error('Cada rack debe tener un identificador válido y su QR escaneado.'), { statusCode: 400, code: 'PTI_RACK_TRANSFER_INPUT_INVALID' });
+      }
+
+      const maxCreel = Number(loom.creel_capacity_spools || 1800);
+      const currentSpools = Number(loom.current_spools_count || 0);
+      let totalLoomSpools = 0;
+      let totalFloorSpools = 0;
+      let totalLoomWeightKg = 0;
+      let totalSourceWeightKg = 0;
+      let remainingCreelCapacity = Math.max(0, maxCreel - currentSpools);
+      const sourceResults = [];
+
+      for (const transferInput of transferInputs) {
+      const rack = await PtiRack.findByPk(transferInput.rackId, {
         include: [{ model: PtiProduct, as: 'currentPtiProduct' }],
         transaction: t,
         // Lock only the rack row. PostgreSQL cannot FOR UPDATE the nullable
@@ -730,7 +785,7 @@ class TelaresService {
         throw Object.assign(new Error(`El rack ${rack.rack_code} está en custodia del turno de Extrusión y no puede moverse hasta que ese turno se cierre.`), { statusCode: 409, code: 'PTI_RACK_SHIFT_LOCKED' });
       }
 
-      const scannedQr = String(scanned_qr || '').trim();
+      const scannedQr = transferInput.scannedQr;
       if (!scannedQr) {
         throw Object.assign(new Error('Escanea el QR original del rack o carrito antes de transferir bobinas.'), { statusCode: 400, code: 'PTI_CONTAINER_QR_REQUIRED' });
       }
@@ -750,12 +805,12 @@ class TelaresService {
         throw new Error(`El carrito / rack ${rack.rack_code} no contiene bobinas disponibles (está vacío).`);
       }
 
-      if (transferMode === 'RACK_PARTIAL' && (spools_to_load === undefined || spools_to_load === null)) {
+      if (transferMode === 'RACK_PARTIAL' && transferInput.spools == null) {
         const error = new Error('El modo rack parcial requiere indicar cuántas bobinas cambian de custodia.');
         error.statusCode = 400;
         throw error;
       }
-      const requestedSpools = spools_to_load === undefined || spools_to_load === null ? availableInRack : Number(spools_to_load);
+      const requestedSpools = transferInput.spools == null ? availableInRack : Number(transferInput.spools);
       if (!Number.isFinite(requestedSpools) || requestedSpools <= 0 || requestedSpools > availableInRack) {
         const error = new Error(`La cantidad solicitada debe ser mayor a cero y no superar las ${availableInRack.toFixed(2)} bobinas disponibles.`);
         error.statusCode = 400;
@@ -838,35 +893,41 @@ class TelaresService {
         }
       }
 
-      const maxCreel = Number(loom.creel_capacity_spools || 1800);
-      const currentSpools = Number(loom.current_spools_count || 0);
-      if (currentSpools + spools > maxCreel) {
-        const free = Math.max(0, maxCreel - currentSpools);
-        const error = new Error(`La transferencia (${spools} bobinas) excede la capacidad disponible de la fileta del Telar ${loom.name} (${maxCreel} bobinas máx). Actualmente tiene ${currentSpools.toFixed(0)} bobinas montadas (Espacio libre: ${free} bobinas).`);
-        error.statusCode = 400;
-        throw error;
+      const profile = resolvePtiWeightProfile({
+        unitWeightKg: ptiProduct.unit_weight_kg,
+        emptySpoolWeightKg: ptiProduct.empty_spool_weight_kg,
+        unitWeightIncludesSpoolTare: ptiProduct.unit_weight_includes_spool_tare,
+      });
+      if (!profile.configured) {
+        throw Object.assign(new Error(`El PTI ${ptiProduct.code} no tiene un perfil de peso confirmado. Configura el promedio y su base antes de transferirlo a Telares.`), { statusCode: 409, code: 'PTI_WEIGHT_PROFILE_REQUIRED' });
       }
-
-      const unitWeight = Number(rack.unit_weight_kg || ptiProduct.unit_weight_kg || 0);
-      if (!Number.isFinite(unitWeight) || unitWeight <= 0) {
-        const error = new Error(`El PTI ${ptiProduct.code} no tiene peso unitario registrado. Captura el peso real antes de transferirlo para no estimar WIP ni valor.`);
-        error.statusCode = 409;
-        throw error;
+      if (!rack.weighed_at || Number(rack.weighed_quantity_spools) !== availableInRack
+        || !(Number(rack.weighed_material_net_weight_kg) > 0)) {
+        throw Object.assign(new Error(`Pesa el rack ${rack.rack_code} con sus ${availableInRack} carretes actuales antes de consumirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHING_REQUIRED' });
       }
-      // Keep the PTI catalog's 3-decimal unit-weight precision when debiting
-      // the source QR balance; rounding to 2 decimals can exceed its balance.
-      const addedWeightKg = parseFloat((spools * unitWeight).toFixed(3));
-      const newLoomSpools = parseFloat((currentSpools + spools).toFixed(3));
-      const newLoomWipKg = parseFloat((Number(loom.current_wip_kg || 0) + addedWeightKg).toFixed(3));
-      const newRackBalance = parseFloat((availableInRack - spools).toFixed(3));
+      const unitWeight = profile.netUnitWeightKg;
+      const addedWeightKg = calculateSpoolNetWeightKg({ spools, profile });
+      const measuredNetWeightKg = Number(rack.weighed_material_net_weight_kg);
+      if (addedWeightKg > measuredNetWeightKg) {
+        throw Object.assign(new Error(`La cantidad solicitada supera el peso neto medido del rack ${rack.rack_code}. Solicita conciliación autorizada antes de transferirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
+      }
+      if (spools === availableInRack && Number(measuredNetWeightKg.toFixed(3)) !== Number(addedWeightKg.toFixed(3))) {
+        throw Object.assign(new Error(`El peso medido del rack ${rack.rack_code} difiere del peso calculado para sus carretes. No se ajustó el saldo; requiere conciliación autorizada.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
+      }
+      const creelCapacityAvailable = Math.max(0, remainingCreelCapacity);
+      const { creelSpools, floorSpools } = splitSpoolsByDestination({
+        requestedSpools: spools,
+        freeCreelSpools: creelCapacityAvailable,
+      });
+      const creelWeightKg = creelSpools > 0 ? calculateSpoolNetWeightKg({ spools: creelSpools, profile }) : 0;
+      const newRackBalance = Number((availableInRack - spools).toFixed(3));
 
       const sourceProductionEntry = await ExtrusionProductionEntry.findOne({
         where: { rack_id: rack.id, voided_at: null },
         order: [['recorded_at', 'DESC'], ['id', 'DESC']],
         transaction: t,
       });
-      await LoomPtiWip.create({
-        loom_id: loom.id,
+      const sourceSnapshots = {
         pti_product_id: ptiProduct.id,
         source_rack_id: rack.id,
         source_production_entry_id: sourceProductionEntry?.id || null,
@@ -876,13 +937,37 @@ class TelaresService {
         color_snapshot: ptiProduct.color || null,
         denier_snapshot: ptiProduct.denier || null,
         tape_width_mm_snapshot: ptiProduct.tape_width_mm || null,
-        quantity_received_spools: spools,
-        quantity_remaining_spools: spools,
         unit_weight_kg: unitWeight,
+        catalog_unit_weight_kg_snapshot: profile.averageUnitWeightKg,
+        empty_spool_weight_kg_snapshot: profile.emptySpoolWeightKg,
+        unit_weight_includes_spool_tare_snapshot: profile.unitWeightIncludesSpoolTare,
+        source_weighed_gross_weight_kg_snapshot: Number(rack.weighed_gross_weight_kg),
+        source_weighed_material_net_weight_kg_snapshot: Number(rack.weighed_material_net_weight_kg),
+        source_weighed_quantity_spools_snapshot: Number(rack.weighed_quantity_spools),
+        source_weighed_at_snapshot: rack.weighed_at,
+        weight_source: 'ESTIMADO_ESTANDAR',
         unit_cost_per_kg: rack.unit_cost_per_kg == null ? null : Number(rack.unit_cost_per_kg),
         received_by: operator_id || null,
         received_at: new Date(),
-      }, { transaction: t });
+      };
+      if (creelSpools > 0) {
+        await LoomPtiWip.create({
+          ...sourceSnapshots,
+          loom_id: loom.id,
+          location_type: 'LOOM',
+          quantity_received_spools: creelSpools,
+          quantity_remaining_spools: creelSpools,
+        }, { transaction: t });
+      }
+      if (floorSpools > 0) {
+        await LoomPtiWip.create({
+          ...sourceSnapshots,
+          loom_id: null,
+          location_type: 'FLOOR',
+          quantity_received_spools: floorSpools,
+          quantity_remaining_spools: floorSpools,
+        }, { transaction: t });
+      }
 
       // La cantidad transferida, completa o parcial según modo, sale de la custodia de Extrusión.
       await rack.update(
@@ -907,26 +992,48 @@ class TelaresService {
         {
           from_area_id: extrusionArea?.id || null,
           to_area_id: telaresArea?.id || null,
-          to_loom_id: loom.id,
+          to_loom_id: creelSpools > 0 ? loom.id : null,
           to_subarea_id: requiredSubareaId,
           pti_product_id: ptiProduct.id,
           transfer_mode: transferMode,
+          loaded_to_loom_spools: creelSpools,
+          held_on_floor_spools: floorSpools,
+          weight_source: 'ESTIMADO_ESTANDAR',
+          source_weighed_material_net_weight_kg: Number(rack.weighed_material_net_weight_kg),
+          standard_net_weight_kg: Number((availableInRack * unitWeight).toFixed(3)),
+          measured_variance_kg: Number((Number(rack.weighed_material_net_weight_kg) - (availableInRack * unitWeight)).toFixed(3)),
         }
       );
 
-      // 3. Acreditar WIP al Telar destino
-      await loom.update(
-        {
-          current_spools_count: newLoomSpools,
-          current_wip_kg: newLoomWipKg,
-        },
-        { transaction: t }
-      );
+      totalLoomSpools += creelSpools;
+      totalFloorSpools += floorSpools;
+      totalLoomWeightKg += creelWeightKg;
+      totalSourceWeightKg += addedWeightKg;
+      remainingCreelCapacity -= creelSpools;
+      sourceResults.push({
+        rack_id: rack.id,
+        rack_code: rack.rack_code,
+        qr_code: rack.qr_code,
+        spools_transferred: spools,
+        spools_to_loom: creelSpools,
+        spools_to_floor_wip: floorSpools,
+        weight_kg: addedWeightKg,
+        remaining_spools: newRackBalance,
+        status: newRackBalance === 0 ? 'VACIO' : 'DISPONIBLE',
+      });
+      }
+
+      const newLoomSpools = Number((currentSpools + totalLoomSpools).toFixed(3));
+      const newLoomWipKg = Number((Number(loom.current_wip_kg || 0) + totalLoomWeightKg).toFixed(3));
+      await loom.update({
+        current_spools_count: newLoomSpools,
+        current_wip_kg: newLoomWipKg,
+      }, { transaction: t });
 
       await t.commit();
       return {
         success: true,
-        message: `Transferencia ${transferMode === 'CART_FULL' ? 'completa del carrito' : 'parcial desde rack'}: ${spools} bobinas (${addedWeightKg} kg) recibidas en el WIP del Telar ${loom.name}. Ocupación actual: ${newLoomSpools.toFixed(0)} / ${maxCreel} bobinas.`,
+        message: `${totalLoomSpools} bobinas agregadas a la fileta y ${totalFloorSpools} al WIP de piso. Se retiraron ${sourceResults.reduce((sum, row) => sum + row.spools_transferred, 0)} bobinas (${totalSourceWeightKg.toFixed(3)} kg estimados) de ${sourceResults.length} rack(s).`,
         loom: {
           id: loom.id,
           name: loom.name,
@@ -934,16 +1041,149 @@ class TelaresService {
           current_wip_kg: newLoomWipKg,
           creel_capacity_spools: maxCreel,
         },
-        rack: {
-          id: rack.id,
-          rack_code: rack.rack_code,
-          current_quantity: newRackBalance,
-          status: newRackBalance === 0 ? 'VACIO' : 'DISPONIBLE',
-        },
+        racks: sourceResults,
+        spools_to_loom: totalLoomSpools,
+        spools_to_floor_wip: totalFloorSpools,
       };
     } catch (err) {
       await t.rollback();
       throw err;
+    }
+  }
+
+  async loadFloorWipToLoom({ loom_id, wip_item_id, spools_to_load, operator_id, bom_id }) {
+    const t = await sequelize.transaction();
+    try {
+      const loom = await Loom.findByPk(loom_id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!loom) throw Object.assign(new Error(`Telar ID ${loom_id} no encontrado.`), { statusCode: 404 });
+      const source = await LoomPtiWip.findByPk(wip_item_id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!source || source.location_type !== 'FLOOR' || source.loom_id != null) {
+        throw Object.assign(new Error('El registro seleccionado no es material disponible en el WIP de piso de Telares.'), { statusCode: 404, code: 'TELARES_FLOOR_WIP_NOT_FOUND' });
+      }
+      const available = Number(source.quantity_remaining_spools || 0);
+      const spools = Number(spools_to_load);
+      if (!Number.isInteger(spools) || spools <= 0 || spools > available) {
+        throw Object.assign(new Error(`Indica carretes completos, entre 1 y ${available}.`), { statusCode: 400, code: 'TELARES_FLOOR_WIP_QUANTITY_INVALID' });
+      }
+      const maxCreel = Number(loom.creel_capacity_spools || 1800);
+      const currentSpools = Number(loom.current_spools_count || 0);
+      const freeCreel = Math.max(0, maxCreel - currentSpools);
+      if (spools > freeCreel) {
+        throw Object.assign(new Error(`La fileta tiene capacidad para ${freeCreel} carretes; el material restante seguirá en WIP de piso.`), { statusCode: 409, code: 'TELARES_CREEL_CAPACITY_EXCEEDED' });
+      }
+      const ptiProduct = await PtiProduct.findByPk(source.pti_product_id, { transaction: t });
+      if (!ptiProduct || !Number(source.unit_weight_kg) || Number(source.unit_weight_kg) <= 0) {
+        throw Object.assign(new Error('El WIP de piso no conserva un PTI y peso unitario válidos.'), { statusCode: 409, code: 'TELARES_FLOOR_WIP_SNAPSHOT_INVALID' });
+      }
+      const expectedSubareaId = await this.resolvePtiSubareaId(ptiProduct, t);
+      if (Number(source.destination_subarea_id) !== Number(expectedSubareaId)
+        || Number(loom.subarea_id || 0) !== Number(expectedSubareaId)) {
+        throw Object.assign(new Error('El WIP de piso y el telar no pertenecen a la misma subárea autorizada.'), { statusCode: 409, code: 'TELARES_SUBAREA_MISMATCH' });
+      }
+      const supportedPtiIds = Array.isArray(loom.supported_pti_types) ? loom.supported_pti_types.map(Number) : [];
+      if (supportedPtiIds.length && !supportedPtiIds.includes(Number(ptiProduct.id))) {
+        throw Object.assign(new Error(`El telar ${loom.name} no admite el PTI ${ptiProduct.code}.`), { statusCode: 409, code: 'PTI_NOT_SUPPORTED_BY_LOOM' });
+      }
+      const activeRun = await LoomRun.findOne({ where: { loom_id: loom.id, status: 'EN_PROCESO' }, transaction: t });
+      const requestedBomId = Number(bom_id) > 0 ? Number(bom_id) : null;
+      if (activeRun?.bom_id && requestedBomId && Number(activeRun.bom_id) !== requestedBomId) {
+        throw Object.assign(new Error('El telar ya trabaja con otra ficha; transfiere únicamente PTI de la ficha activa.'), { statusCode: 409, code: 'TELARES_ACTIVE_BOM_MISMATCH' });
+      }
+      const requiredBomId = activeRun?.bom_id || requestedBomId || loom.current_bom_id || null;
+      if (requiredBomId) {
+        const bom = await ProductionBom.findByPk(requiredBomId, {
+          include: [{ model: ProductionBomItem, as: 'items' }],
+          transaction: t,
+        });
+        if (!bom || !bom.is_active || bom.is_provisional
+          || Number(bom.subarea_id || 0) !== Number(loom.subarea_id || 0)) {
+          throw Object.assign(new Error('La ficha seleccionada no está activa o no corresponde a la subárea del telar.'), { statusCode: 409, code: 'BOM_NOT_PRODUCTION_READY' });
+        }
+        const supportedBomIds = Array.isArray(loom.supported_bom_ids) ? loom.supported_bom_ids.map(Number) : [];
+        if (!activeRun && supportedBomIds.length && !supportedBomIds.includes(Number(bom.id))) {
+          throw Object.assign(new Error(`El telar ${loom.name} no está autorizado para la ficha ${bom.name}.`), { statusCode: 409, code: 'BOM_NOT_SUPPORTED_BY_LOOM' });
+        }
+        assertPtiIncludedInBom(ptiProduct.id, bom);
+      }
+
+      const unitWeight = Number(source.unit_weight_kg);
+      const weightKg = Number((spools * unitWeight).toFixed(3));
+      const child = await LoomPtiWip.create({
+        loom_id: loom.id,
+        location_type: 'LOOM',
+        source_wip_item_id: source.id,
+        pti_product_id: source.pti_product_id,
+        source_rack_id: source.source_rack_id,
+        source_production_entry_id: source.source_production_entry_id,
+        source_extruder_id: source.source_extruder_id,
+        destination_subarea_id: source.destination_subarea_id,
+        source_qr_code: source.source_qr_code,
+        color_snapshot: source.color_snapshot,
+        denier_snapshot: source.denier_snapshot,
+        tape_width_mm_snapshot: source.tape_width_mm_snapshot,
+        quantity_received_spools: spools,
+        quantity_remaining_spools: spools,
+        unit_weight_kg: unitWeight,
+        catalog_unit_weight_kg_snapshot: source.catalog_unit_weight_kg_snapshot,
+        empty_spool_weight_kg_snapshot: source.empty_spool_weight_kg_snapshot,
+        unit_weight_includes_spool_tare_snapshot: source.unit_weight_includes_spool_tare_snapshot,
+        source_weighed_gross_weight_kg_snapshot: source.source_weighed_gross_weight_kg_snapshot,
+        source_weighed_material_net_weight_kg_snapshot: source.source_weighed_material_net_weight_kg_snapshot,
+        source_weighed_quantity_spools_snapshot: source.source_weighed_quantity_spools_snapshot,
+        source_weighed_at_snapshot: source.source_weighed_at_snapshot,
+        weight_source: source.weight_source,
+        unit_cost_per_kg: source.unit_cost_per_kg,
+        received_by: operator_id || null,
+        received_at: new Date(),
+      }, { transaction: t });
+      const remaining = Number((available - spools).toFixed(3));
+      await source.update({ quantity_remaining_spools: remaining }, { transaction: t });
+      const loomSpools = Number((currentSpools + spools).toFixed(3));
+      const loomWeight = Number((Number(loom.current_wip_kg || 0) + weightKg).toFixed(3));
+      await loom.update({ current_spools_count: loomSpools, current_wip_kg: loomWeight }, { transaction: t });
+
+      const qr = source.source_qr_code
+        ? await QrCode.findOne({ where: { qr_code: source.source_qr_code }, transaction: t })
+        : null;
+      if (!qr) throw Object.assign(new Error('No se encontró el QR de origen requerido para conservar la genealogía del WIP.'), { statusCode: 409, code: 'TELARES_WIP_SOURCE_QR_MISSING' });
+      const telaresArea = await Area.findOne({ where: { code: 'TELARES' }, transaction: t });
+      await TraceabilityEvent.create({
+        qr_code_id: qr.id,
+        event_type: 'TRANSFERENCIA_WIP_PISO_A_FILETA',
+        entity_type: 'LoomPtiWip',
+        entity_id: String(child.id),
+        from_status: 'FLOOR_WIP',
+        to_status: 'LOOM_WIP',
+        from_area_id: telaresArea?.id || null,
+        to_area_id: telaresArea?.id || null,
+        performed_by: operator_id || null,
+        notes: `Traslado interno de ${spools} carretes del WIP de piso al telar ${loom.name}; no se volvió a descontar el rack de origen.`,
+        metadata: { source_wip_item_id: source.id, target_wip_item_id: child.id, loom_id: loom.id, spools, weight_kg: weightKg },
+      }, { transaction: t });
+      await AuditLog.create({
+        user_id: operator_id || null,
+        action: 'TRANSFER',
+        entity_type: 'LoomPtiWip',
+        entity_id: String(child.id),
+        module: 'TELARES',
+        description: `WIP de piso trasladado al telar ${loom.name}.`,
+        before_data: { source_wip_item_id: source.id, quantity_remaining_spools: available },
+        after_data: { target_wip_item_id: child.id, quantity_remaining_spools: remaining, quantity_loaded_spools: spools, weight_kg: weightKg },
+        metadata: { source_rack_id: source.source_rack_id, source_qr_code: source.source_qr_code },
+      }, { transaction: t });
+
+      await t.commit();
+      return {
+        success: true,
+        message: `${spools} carretes trasladados del piso a la fileta del telar ${loom.name}; no se volvió a descontar el rack.`,
+        wip_item_id: child.id,
+        source_wip_item_id: source.id,
+        source_remaining_spools: remaining,
+        loom: { id: loom.id, name: loom.name, current_spools_count: loomSpools, current_wip_kg: loomWeight, creel_capacity_spools: maxCreel },
+      };
+    } catch (error) {
+      await t.rollback();
+      throw error;
     }
   }
 
@@ -1005,10 +1245,7 @@ class TelaresService {
         throw Object.assign(new Error('Autoriza al menos una ruta para esta ficha técnica.'), { statusCode: 400, code: 'ALLOWED_ROUTES_REQUIRED' });
       }
       const allowedRoutes = allowedRouteSources.map((allowedRoute) => this.normalizeProductionRoute(allowedRoute, productKind));
-      const routeKey = (candidate) => JSON.stringify(candidate.map((stage) => String(stage).toUpperCase()));
-      if (!allowedRoutes.some((allowedRoute) => routeKey(allowedRoute) === routeKey(route))) {
-        throw Object.assign(new Error('La ruta preferida debe estar incluida entre las rutas autorizadas de la ficha.'), { statusCode: 400, code: 'DEFAULT_ROUTE_NOT_ALLOWED' });
-      }
+      assertRouteAllowedByCatalog(route, allowedRoutes);
 
       const ounces = payload.ounces_yd2 !== undefined && payload.ounces_yd2 !== ''
         ? Number(payload.ounces_yd2)
@@ -2549,6 +2786,13 @@ class TelaresService {
     });
     const transferMode = await this.getPtiTransferMode();
     const loomPtiWipRows = await LoomPtiWip.findAll({
+      attributes: [
+        'id', 'loom_id', 'pti_product_id', 'source_rack_id', 'destination_subarea_id', 'source_qr_code',
+        'color_snapshot', 'denier_snapshot', 'tape_width_mm_snapshot', 'quantity_remaining_spools',
+        'unit_weight_kg', 'location_type', 'source_weighed_gross_weight_kg_snapshot',
+        'source_weighed_material_net_weight_kg_snapshot', 'source_weighed_quantity_spools_snapshot',
+        'weight_source', 'source_weighed_at_snapshot', 'unit_cost_per_kg', 'received_at',
+      ],
       where: { quantity_remaining_spools: { [Op.gt]: 0 } },
       include: [{ model: PtiProduct, as: 'ptiProduct' }],
       order: [['received_at', 'ASC'], ['id', 'ASC']],
@@ -2556,6 +2800,7 @@ class TelaresService {
     const ptiWipByLoom = new Map();
     for (const row of loomPtiWipRows) {
       const plain = row.toJSON();
+      if (plain.location_type === 'FLOOR' || plain.loom_id == null) continue;
       const key = `${plain.loom_id}:${plain.pti_product_id}:${plain.color_snapshot || ''}:${plain.denier_snapshot || ''}:${plain.tape_width_mm_snapshot || ''}`;
       const quantity = Number(plain.quantity_remaining_spools || 0);
       const weightKg = Number((quantity * Number(plain.unit_weight_kg || 0)).toFixed(3));
@@ -2587,6 +2832,34 @@ class TelaresService {
     let totalSpools = 0;
     let totalValuationMxn = 0;
     let totalValuationComplete = true;
+    const floorWip = loomPtiWipRows
+      .filter((row) => row.location_type === 'FLOOR' && row.loom_id == null)
+      .map((row) => {
+        const plain = row.toJSON();
+        const quantity = Number(plain.quantity_remaining_spools || 0);
+        const unitWeight = Number(plain.unit_weight_kg);
+        return {
+          id: plain.id,
+          pti_product_id: plain.pti_product_id,
+          code: plain.ptiProduct?.code || `PTI-${plain.pti_product_id}`,
+          name: plain.ptiProduct?.name || 'PTI sin nombre',
+          color: plain.color_snapshot || plain.ptiProduct?.color || null,
+          quantity_remaining_spools: quantity,
+          unit_weight_kg: unitWeight,
+          quantity_kg: Number((quantity * unitWeight).toFixed(3)),
+          source_rack_id: plain.source_rack_id,
+          source_qr_code: plain.source_qr_code,
+          destination_subarea_id: plain.destination_subarea_id,
+          received_at: plain.received_at,
+          weight_source: plain.weight_source,
+          source_weighed_gross_weight_kg_snapshot: plain.source_weighed_gross_weight_kg_snapshot,
+          source_weighed_material_net_weight_kg_snapshot: plain.source_weighed_material_net_weight_kg_snapshot,
+          source_weighed_quantity_spools_snapshot: plain.source_weighed_quantity_spools_snapshot,
+          source_weighed_at_snapshot: plain.source_weighed_at_snapshot,
+        };
+      });
+    const floorWipKg = floorWip.reduce((sum, item) => sum + item.quantity_kg, 0);
+    const floorWipSpools = floorWip.reduce((sum, item) => sum + item.quantity_remaining_spools, 0);
     const totalCreelCapacity = looms.reduce((sum, loom) => sum + Number(loom.creel_capacity_spools || 1800), 0);
     let totalOccupancySum = 0;
     let activeLoomsCount = 0;
@@ -2685,11 +2958,24 @@ class TelaresService {
     const mappedCarts = availableCarts.filter(isRackAuthorizedForTelares).map((c) => {
       const plain = c.toJSON();
       const qty = Number(plain.current_quantity || 0);
-      const unitWRaw = plain.unit_weight_kg || plain.currentPtiProduct?.unit_weight_kg;
+      let weightProfile = { configured: false, netUnitWeightKg: null };
+      try {
+        weightProfile = resolvePtiWeightProfile({
+          unitWeightKg: plain.currentPtiProduct?.unit_weight_kg,
+          emptySpoolWeightKg: plain.currentPtiProduct?.empty_spool_weight_kg,
+          unitWeightIncludesSpoolTare: plain.currentPtiProduct?.unit_weight_includes_spool_tare,
+        });
+      } catch {
+        // A malformed profile remains unavailable; the consuming command revalidates it.
+      }
       const tare = plain.tare_weight_kg == null ? null : Number(plain.tare_weight_kg);
-      const unitW = unitWRaw == null ? null : Number(unitWRaw);
-      const net = unitW == null ? null : Number((qty * unitW).toFixed(2));
-      const gross = net == null || tare == null ? null : Number((tare + net).toFixed(2));
+      const unitW = weightProfile.configured ? Number(weightProfile.netUnitWeightKg) : null;
+      const weighingMatchesBalance = plain.weighed_at != null
+        && Number(plain.weighed_quantity_spools) === qty
+        && Number(plain.weighed_material_net_weight_kg) > 0;
+      const estimatedNet = unitW == null ? null : Number((qty * unitW).toFixed(3));
+      const net = weighingMatchesBalance ? Number(plain.weighed_material_net_weight_kg) : estimatedNet;
+      const gross = weighingMatchesBalance ? Number(plain.weighed_gross_weight_kg) : null;
       const costPerKg = Number(plain.unit_cost_per_kg || 0);
 
       return {
@@ -2702,6 +2988,12 @@ class TelaresService {
         tare_weight_kg: tare,
         net_weight_kg: net,
         gross_weight_kg: gross,
+        weighed_material_net_weight_kg: plain.weighed_material_net_weight_kg == null ? null : Number(plain.weighed_material_net_weight_kg),
+        weighed_gross_weight_kg: plain.weighed_gross_weight_kg == null ? null : Number(plain.weighed_gross_weight_kg),
+        weighed_quantity_spools: plain.weighed_quantity_spools == null ? null : Number(plain.weighed_quantity_spools),
+        weighed_at: plain.weighed_at,
+        weighing_matches_balance: weighingMatchesBalance,
+        weight_source: weighingMatchesBalance ? 'BASCULA' : unitW == null ? 'PENDIENTE' : 'ESTIMADO_ESTANDAR',
         status: plain.status,
         pti_product: plain.currentPtiProduct
           ? {
@@ -2712,6 +3004,10 @@ class TelaresService {
               denier: plain.currentPtiProduct.denier,
               tape_width_mm: plain.currentPtiProduct.tape_width_mm == null ? null : Number(plain.currentPtiProduct.tape_width_mm),
               extrusion_machine_number: plain.currentPtiProduct.extrusion_machine_number || null,
+              unit_weight_kg: plain.currentPtiProduct.unit_weight_kg == null ? null : Number(plain.currentPtiProduct.unit_weight_kg),
+              net_unit_weight_kg: unitW,
+              empty_spool_weight_kg: plain.currentPtiProduct.empty_spool_weight_kg == null ? null : Number(plain.currentPtiProduct.empty_spool_weight_kg),
+              unit_weight_includes_spool_tare: plain.currentPtiProduct.unit_weight_includes_spool_tare,
             }
           : null,
         valuation_mxn: allowCosts && net != null && costPerKg > 0 ? Number((net * costPerKg).toFixed(2)) : null,
@@ -2720,20 +3016,22 @@ class TelaresService {
 
     return {
       macro: {
-        total_wip_kg: Number(totalWipKg.toFixed(2)),
-        total_spools: totalSpools,
+        total_wip_kg: Number((totalWipKg + floorWipKg).toFixed(2)),
+        total_spools: totalSpools + floorWipSpools,
         total_creel_capacity_spools: totalCreelCapacity,
         free_creel_capacity_spools: Math.max(0, totalCreelCapacity - totalSpools),
         total_looms_active: activeLoomsCount,
         total_looms_count: looms.length,
         avg_creel_utilization_pct: avgCreelPct,
         active_carts_in_floor: mappedCarts.length,
+        floor_wip_items: floorWip.length,
         total_valuation_mxn: allowCosts && totalValuationComplete ? Number(totalValuationMxn.toFixed(2)) : null,
         valuation_complete: allowCosts ? totalValuationComplete : null,
         allow_costs: allowCosts,
       },
       transfer_mode: transferMode,
       available_carts: mappedCarts,
+      floor_wip: floorWip,
       looms: mappedLooms,
     };
   }

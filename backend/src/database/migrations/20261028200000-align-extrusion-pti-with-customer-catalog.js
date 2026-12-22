@@ -1,5 +1,9 @@
 'use strict';
 
+function shouldSkipIndustrialPtiCatalogReconciliation(rawEnv = process.env) {
+  return rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable';
+}
+
 const catalog = [
   [1, 'Rafia', 'Blanco, Amarillo, Verde, Azul, Naranja, Rojo, Negro', 4600, 28, 12],
   [1, 'Rafia', 'Blanco, Azul', 3000, 28, 12],
@@ -60,6 +64,7 @@ const legacyCodes = ['PTI-RAF-AMARILLA-01', 'PTI-RAF-BLANCA-01', 'PTI-CINT-NEGRO
 
 module.exports = {
   async up(queryInterface) {
+    if (shouldSkipIndustrialPtiCatalogReconciliation()) return;
     const sequelize = queryInterface.sequelize;
     await sequelize.transaction(async (transaction) => {
       const [existingProducts] = await sequelize.query(
@@ -311,3 +316,5 @@ module.exports = {
     });
   },
 };
+
+Object.defineProperty(module.exports, '__test', { enumerable: false, value: { shouldSkipIndustrialPtiCatalogReconciliation } });

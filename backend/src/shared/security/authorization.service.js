@@ -2,29 +2,105 @@ const { Role } = require('../../database/models');
 const { isAdmin, isSupervisor } = require('./accessRules');
 
 const AREA_ADMIN_POLICIES = {
-  ADMIN_ALM: { areaId: 1, operationalRoles: ['SUPERVISOR', 'WAREHOUSEMAN'] },
-  ADMIN_ALMACEN: { areaId: 1, operationalRoles: ['SUPERVISOR', 'WAREHOUSEMAN'] },
-  ADMIN_EXT: { areaId: 2, operationalRoles: ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'] },
-  ADMIN_EXTRUSION: { areaId: 2, operationalRoles: ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'] },
-  ADMIN_TELARES: { areaId: 3, operationalRoles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'] },
-  ADMIN_TEL: { areaId: 3, operationalRoles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'] },
-  ADMIN_LAMINADO: { areaId: 4, operationalRoles: ['SUPERVISOR_LAMINADO', 'OPERADOR_LAMINADO'] },
-  ADMIN_GLOBO: { areaId: 5, operationalRoles: ['SUPERVISOR_GLOBO', 'OPERADOR_GLOBO'] },
-  ADMIN_CORTE: { areaId: 6, operationalRoles: ['SUPERVISOR_CORTE', 'OPERADOR_CORTE'] },
+  ADMIN_ALM: { areaCode: 'ALMACEN', legacyAreaId: 1, operationalRoles: ['SUP_ALM', 'SUPERVISOR', 'WAREHOUSEMAN'] },
+  ADMIN_ALMACEN: { areaCode: 'ALMACEN', legacyAreaId: 1, operationalRoles: ['SUP_ALM', 'SUPERVISOR', 'WAREHOUSEMAN'] },
+  ADMIN_EXT: { areaCode: 'EXTRUSION', legacyAreaId: 2, operationalRoles: ['SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION', 'OPERADOR_EXTRUSION'] },
+  ADMIN_EXTRUSION: { areaCode: 'EXTRUSION', legacyAreaId: 2, operationalRoles: ['SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION', 'OPERADOR_EXTRUSION'] },
+  ADMIN_TELARES: { areaCode: 'TELARES', legacyAreaId: 3, operationalRoles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'] },
+  ADMIN_TEL: { areaCode: 'TELARES', legacyAreaId: 3, operationalRoles: ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'] },
+  ADMIN_LAMINADO: { areaCode: 'LAMINADO', legacyAreaId: 4, operationalRoles: ['SUPERVISOR_LAMINADO', 'OPERADOR_LAMINADO'] },
+  ADMIN_GLOBO: { areaCode: 'GLOBO', legacyAreaId: 5, operationalRoles: ['SUPERVISOR_GLOBO', 'OPERADOR_GLOBO'] },
+  ADMIN_CORTE: { areaCode: 'CORTE', legacyAreaId: 6, operationalRoles: ['SUPERVISOR_CORTE', 'OPERADOR_CORTE'] },
 };
 
 const roleCode = (role) => String(role?.code || '').trim().toUpperCase();
-const roleAreaId = (role) => role?.area_id == null ? null : Number(role.area_id);
+const ROLE_AREA_FALLBACKS = {
+  ADMIN_EXT: 2,
+  ADMIN_EXTRUSION: 2,
+  SUPERVISOR_EXTRUSION: 2,
+  SUPERVISOR_DE_EXTRUSION: 2,
+  OPERADOR_EXTRUSION: 2,
+  ADMIN_TELARES: 3,
+  ADMIN_TEL: 3,
+  SUPERVISOR_TELARES: 3,
+  OPERADOR_TELARES: 3,
+  ADMIN_ALM: 1,
+  ADMIN_ALMACEN: 1,
+  SUP_ALM: 1,
+  SUPERVISOR: 1,
+  WAREHOUSEMAN: 1,
+};
+const ROLE_AREA_CODE_FALLBACKS = {
+  ADMIN_EXT: 'EXTRUSION',
+  ADMIN_EXTRUSION: 'EXTRUSION',
+  SUPERVISOR_EXTRUSION: 'EXTRUSION',
+  SUPERVISOR_DE_EXTRUSION: 'EXTRUSION',
+  OPERADOR_EXTRUSION: 'EXTRUSION',
+  ADMIN_TELARES: 'TELARES',
+  ADMIN_TEL: 'TELARES',
+  SUPERVISOR_TELARES: 'TELARES',
+  OPERADOR_TELARES: 'TELARES',
+  ADMIN_ALM: 'ALMACEN',
+  ADMIN_ALMACEN: 'ALMACEN',
+  SUP_ALM: 'ALMACEN',
+  SUPERVISOR: 'ALMACEN',
+  WAREHOUSEMAN: 'ALMACEN',
+  ADMIN_LAMINADO: 'LAMINADO',
+  SUPERVISOR_LAMINADO: 'LAMINADO',
+  OPERADOR_LAMINADO: 'LAMINADO',
+  ADMIN_GLOBO: 'GLOBO',
+  SUPERVISOR_GLOBO: 'GLOBO',
+  OPERADOR_GLOBO: 'GLOBO',
+  ADMIN_CORTE: 'CORTE',
+  SUPERVISOR_CORTE: 'CORTE',
+  OPERADOR_CORTE: 'CORTE',
+};
+const roleAreaId = (role) => {
+  const areaId = role?.area_id ?? role?.area?.id ?? ROLE_AREA_FALLBACKS[roleCode(role)];
+  return areaId == null ? null : Number(areaId);
+};
+const persistedRoleAreaId = (role) => {
+  const areaId = role?.area_id ?? role?.area?.id;
+  return areaId == null ? null : Number(areaId);
+};
+const explicitRoleAreaCode = (role) => {
+  const code = role?.area?.code ?? role?.area_code ?? role?.areaCode;
+  return code == null || String(code).trim() === '' ? null : String(code).trim().toUpperCase();
+};
+const roleAreaCode = (role) => explicitRoleAreaCode(role) || ROLE_AREA_CODE_FALLBACKS[roleCode(role)] || null;
+const rolesShareArea = (leftRole, rightRole) => {
+  const leftAreaCode = roleAreaCode(leftRole);
+  const rightAreaCode = roleAreaCode(rightRole);
+  const leftPersistedAreaId = persistedRoleAreaId(leftRole);
+  const rightPersistedAreaId = persistedRoleAreaId(rightRole);
+  if (leftAreaCode && rightAreaCode && leftAreaCode !== rightAreaCode) return false;
+  if (leftAreaCode || rightAreaCode) {
+    return leftPersistedAreaId == null || rightPersistedAreaId == null
+      || leftPersistedAreaId === rightPersistedAreaId;
+  }
+  const leftAreaId = roleAreaId(leftRole);
+  const rightAreaId = roleAreaId(rightRole);
+  return leftAreaId != null && leftAreaId === rightAreaId;
+};
+const isWarehouseSupervisor = (role) => roleCode(role) === 'SUP_ALM'
+  && (explicitRoleAreaCode(role) ? explicitRoleAreaCode(role) === 'ALMACEN' : roleAreaId(role) === 1);
+const isRoleInSameAreaAtOrBelow = (actorRole, targetRole) => rolesShareArea(actorRole, targetRole)
+  && Number(targetRole?.level) <= Number(actorRole?.level);
 const getAreaAdminPolicy = (role) => AREA_ADMIN_POLICIES[roleCode(role)] || null;
 const isAreaAdminRole = (role) => {
   const policy = getAreaAdminPolicy(role);
-  return Boolean(policy && roleAreaId(role) === policy.areaId && role?.subarea_id == null);
+  if (!policy || role?.subarea_id != null) return false;
+  const associatedAreaCode = explicitRoleAreaCode(role);
+  return associatedAreaCode
+    ? associatedAreaCode === policy.areaCode
+    : roleAreaId(role) === policy.legacyAreaId;
 };
-const isOperationalRoleInArea = (actorRole, targetRole) => {
+const isRoleInArea = (actorRole, targetRole) => {
   const policy = getAreaAdminPolicy(actorRole);
   if (!policy || !isAreaAdminRole(actorRole)) return false;
-  return roleAreaId(targetRole) === policy.areaId
-    && policy.operationalRoles.includes(roleCode(targetRole));
+  const targetAreaCode = roleAreaCode(targetRole);
+  if (targetAreaCode && targetAreaCode !== policy.areaCode) return false;
+  return rolesShareArea(actorRole, targetRole);
 };
 
 /**
@@ -101,8 +177,9 @@ class AuthorizationService {
    * o incluso mayor si la política de la empresa lo requiere, pero limitaremos a <= level por seguridad.
    */
   static canViewUser(actorRole, targetUserRole) {
+    if (isWarehouseSupervisor(actorRole)) return isRoleInSameAreaAtOrBelow(actorRole, targetUserRole);
     if (isSupervisor({ role: actorRole })) return false;
-    if (isAreaAdminRole(actorRole)) return isOperationalRoleInArea(actorRole, targetUserRole);
+    if (isAreaAdminRole(actorRole)) return isRoleInArea(actorRole, targetUserRole);
     // Para ver, permitimos nivel igual (strictLevel = false)
     return this._hasScopeAccess(actorRole, targetUserRole, false);
   }
@@ -112,8 +189,17 @@ class AuthorizationService {
    * Regla: Puede gestionar si el targetUserRole.level < actorRole.level y está en su scope.
    */
   static canManageUser(actorRole, targetUserRole) {
+    if (isWarehouseSupervisor(actorRole)) {
+      return roleAreaCode(targetUserRole) === 'ALMACEN'
+        && rolesShareArea(actorRole, targetUserRole)
+        && Number(targetUserRole?.level) < Number(actorRole?.level);
+    }
     if (isSupervisor({ role: actorRole })) return false;
-    if (isAreaAdminRole(actorRole)) return isOperationalRoleInArea(actorRole, targetUserRole);
+    if (isAreaAdminRole(actorRole)) {
+      const policy = getAreaAdminPolicy(actorRole);
+      return isRoleInArea(actorRole, targetUserRole)
+        && policy.operationalRoles.includes(roleCode(targetUserRole));
+    }
     return this._hasScopeAccess(actorRole, targetUserRole, true);
   }
 
@@ -130,8 +216,17 @@ class AuthorizationService {
    * Regla: Puede asignar si newRole.level < actorRole.level y está en su scope.
    */
   static canAssignRole(actorRole, newRole) {
+    if (isWarehouseSupervisor(actorRole)) {
+      return roleAreaCode(newRole) === 'ALMACEN'
+        && rolesShareArea(actorRole, newRole)
+        && Number(newRole?.level) < Number(actorRole?.level);
+    }
     if (isSupervisor({ role: actorRole })) return false;
-    if (isAreaAdminRole(actorRole)) return isOperationalRoleInArea(actorRole, newRole);
+    if (isAreaAdminRole(actorRole)) {
+      const policy = getAreaAdminPolicy(actorRole);
+      return isRoleInArea(actorRole, newRole)
+        && policy.operationalRoles.includes(roleCode(newRole));
+    }
     return this._hasScopeAccess(actorRole, newRole, true);
   }
 
@@ -149,8 +244,14 @@ class AuthorizationService {
     return isAreaAdminRole(role);
   }
 
+  static getRoleAreaCode(role) {
+    return roleAreaCode(role);
+  }
+
   static canAdministerUsers(user) {
-    if (!user || isSupervisor(user)) return false;
+    if (!user) return false;
+    if (isWarehouseSupervisor(user.role)) return true;
+    if (isSupervisor(user)) return false;
     return isAdmin(user) || isAreaAdminRole(user.role);
   }
 }

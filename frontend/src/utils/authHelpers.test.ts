@@ -21,6 +21,13 @@ describe('user administration visibility policy', () => {
     }
   });
 
+  it('allows the confirmed warehouse supervisor user-management scope', () => {
+    const actor = user('SUP_ALM', 1);
+    expect(isSupervisorUser(actor)).toBe(true);
+    expect(canManageUsers(actor)).toBe(true);
+    expect(canViewCosts(actor)).toBe(false);
+  });
+
   it('allows explicit area admins and global administrators', () => {
     for (const [code, areaId] of [
       ['ADMIN_ALM', 1],
@@ -47,6 +54,7 @@ describe('user administration visibility policy', () => {
     expect(canViewCosts(user('ADMIN_LAMINADO', 4))).toBe(true);
     expect(canViewCosts(user('ADMIN_GENERAL', null))).toBe(true);
     expect(canViewCosts(user('SUPERVISOR_LAMINADO', 4))).toBe(false);
+    expect(canViewCosts(user('SUP_ALM', 1))).toBe(false);
     expect(canViewCosts(user('ADMIN_FINANCE', null))).toBe(false);
     expect(canViewCosts(user('FINANCE', null))).toBe(false);
   });

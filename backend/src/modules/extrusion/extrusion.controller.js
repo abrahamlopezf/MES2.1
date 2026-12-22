@@ -188,7 +188,8 @@ class ExtrusionController {
 
   async getQueues(req, res, next) {
     try {
-      const queues = await extrusionService.getExtruderQueues();
+      const activeShiftSession = await extrusionService.getActiveExtrusionShiftSession();
+      const queues = await extrusionService.getExtruderQueues({ actor: req.user, activeShiftSession });
       return res.status(200).json({
         success: true,
         data: queues
@@ -244,9 +245,7 @@ class ExtrusionController {
 
   async getRacks(req, res, next) {
     try {
-      const { ExtrusionShiftSession } = require('../../database/models');
-      const activeShift = await ExtrusionShiftSession.findOne({ where: { status: 'ABIERTO' }, order: [['opened_at', 'DESC']] });
-      const racks = await extrusionService.getPtiRacks(activeShift && !activeShift.handoff_ready_at ? activeShift.id : null);
+      const racks = await extrusionService.getPtiRacksForCurrentShift();
       return res.status(200).json({
         success: true,
         data: racks
@@ -274,6 +273,18 @@ class ExtrusionController {
     }
   }
 
+  async weighPtiRack(req, res, next) {
+    try {
+      const result = await extrusionService.weighPtiRack(req.params.id, {
+        gross_weight_kg: req.body?.gross_weight_kg,
+        rack_tare_weight_kg: req.body?.rack_tare_weight_kg,
+        userId: req.user?.id,
+      });
+      return res.status(200).json({ success: true, message: 'Pesaje del rack registrado.', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
   async getExtrusionFormulas(req, res, next) {
     try {
       const formulas = await extrusionService.getExtrusionFormulas(req.query);
@@ -668,7 +679,7 @@ class ExtrusionController {
 
   async createPtiProduct(req, res, next) {
     try {
-      const ptiProduct = await extrusionService.createPtiProduct(req.body);
+      const ptiProduct = await extrusionService.createPtiProduct(req.body, req.user?.id);
       return res.status(201).json({
         success: true,
         message: 'Producto PTI registrado exitosamente en el catálogo.',
@@ -681,7 +692,7 @@ class ExtrusionController {
 
   async updatePtiProduct(req, res, next) {
     try {
-      const ptiProduct = await extrusionService.updatePtiProduct(req.params.id, req.body);
+      const ptiProduct = await extrusionService.updatePtiProduct(req.params.id, req.body, req.user?.id);
       return res.status(200).json({
         success: true,
         message: 'Producto PTI actualizado exitosamente.',

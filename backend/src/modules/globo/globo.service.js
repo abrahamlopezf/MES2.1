@@ -10,7 +10,6 @@ const {
   WipInventory,
   Lote,
   QrCode,
-  QrBatch,
   Role,
   Notification,
   Loom,
@@ -22,13 +21,42 @@ const {
   TraceabilityMovement,
   CorteLaminadoOrderItem,
   CorteLaminadoOrder,
+  Area,
 } = require('../../database/models');
 const { canViewCosts } = require('../../shared/security/accessRules');
 const normalizeViajeroQr = require('../../shared/utils/normalizeViajeroQr');
 const consumptionOrderService = require('../warehouse/consumptionOrder.service');
 const rollTransformation = require('../wip/rollTransformation');
+const buildRollSpecificationSnapshot = require('../wip/rollSpecificationSnapshot');
 const specificationCatalog = require('../wip/specificationCatalog');
 const telaresScrapObservationService = require('../wip/telaresScrapObservation.service');
+const { normalizeProductionRoute, normalizeStageName } = require('../telares/productionRules');
+const { normalizeRollOutputs, hashTransformationRequest, idempotentResult, idempotencyInputQr, applyCostVisibility } = require('../wip/rollTransformationOutputs');
+const { executeMultiRollTransformation } = require('../wip/multiRollTransformation.service');
+
+function getGloboRouteState(roll) {
+  try {
+    const route = normalizeProductionRoute(roll.route, roll.bom?.product_kind || 'ROLLO_TELA');
+    const stageIndex = route.indexOf('GLOBO');
+    if (stageIndex < 1) return null;
+    return {
+      route,
+      previousStage: route[stageIndex - 1],
+      isNext: normalizeStageName(roll.next_allowed_stage) === 'GLOBO',
+      isAtPreviousStage: normalizeStageName(roll.current_stage) === route[stageIndex - 1],
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
+async function requireConfiguredProcessArea(transaction) {
+  const query = { where: { code: 'GLOBO' } };
+  if (transaction) query.transaction = transaction;
+  const area = await Area.findOne(query);
+  if (!area) throw Object.assign(new Error('No está configurada el área Liner/Globo.'), { statusCode: 500, code: 'PROCESS_AREA_NOT_CONFIGURED' });
+  return area;
+}
 
 class GloboService {
   /**
@@ -136,6 +164,7 @@ class GloboService {
    */
   async getWipSummary(currentUser = null) {
     const allowCosts = canViewCosts(currentUser);
+    const globoArea = await requireConfiguredProcessArea();
 
     // 1. Rollos en custodia de Globo (current_stage = 'GLOBO' o next_allowed_stage = 'GLOBO')
     const [rolls, pickedItems] = await Promise.all([ViajeroRoll.findAll({
@@ -161,9 +190,9 @@ class GloboService {
     const rollsInFloor = rolls.filter((r) => r.current_stage === 'GLOBO' || pickedRollIds.has(Number(r.id)));
     const rollsIncoming = rolls.filter((r) => r.current_stage !== 'GLOBO' && r.next_allowed_stage === 'GLOBO' && !pickedRollIds.has(Number(r.id)));
 
-    // 2. Materiales de Almacén en Custodia de Globo (area_id = 5)
+    // 2. Materiales de Almacén en custodia del área identificada por su código.
     const warehouseWip = await WipInventory.findAll({
-      where: { area_id: 5, amount: { [Op.gt]: 0 } },
+      where: { area_id: globoArea.id, amount: { [Op.gt]: 0 } },
       include: [
         {
           model: Material,
@@ -281,7 +310,7 @@ class GloboService {
         return item;
       }),
       scrap_logs: (await AreaProcessScrapLog.findAll({
-        where: { area_id: 5 },
+        where: { area_id: globoArea.id },
         include: [
           { model: QrCode, as: 'sourceQr', attributes: ['qr_code'] },
           { model: QrCode, as: 'outputQr', attributes: ['qr_code'] },
@@ -319,6 +348,7 @@ class GloboService {
     if (!roll) {
       throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
     }
+    const globoArea = await requireConfiguredProcessArea();
 
     const cortePickup = await CorteLaminadoOrderItem.findOne({
       where: { roll_id: roll.id, status: 'PICKED' },
@@ -333,7 +363,6 @@ class GloboService {
       };
     }
     if (cortePickup) {
-      const globoArea = await Area.findOne({ where: { code: 'GLOBO' } });
       const sourceQr = await QrCode.findByPk(roll.virgin_qr_code_id);
       const sourceTraceable = sourceQr ? await TraceableItem.findOne({ where: { qr_code_id: sourceQr.id } }) : null;
       if (!globoArea || Number(sourceTraceable?.current_area_id) !== Number(globoArea.id)) {
@@ -374,7 +403,7 @@ class GloboService {
     if (!selectedSpec.is_active) throw Object.assign(new Error('La especificación seleccionada está inactiva.'), { statusCode: 400 });
     const rollMeters = Number(roll.meters || 0);
     const rollWeight = Number(roll.weight_kg || 0);
-    const assessment = await rollTransformation.assessWip({ spec: selectedSpec, meters: rollMeters, areaId: 5 });
+    const assessment = await rollTransformation.assessWip({ spec: selectedSpec, meters: rollMeters, areaId: globoArea.id });
 
     return {
       roll: {
@@ -400,6 +429,7 @@ class GloboService {
       },
       compatible_specifications: compatibleSpecs.map((s) => ({
         id: s.id,
+        max_outputs_per_input: Number(s.loom_roll_requirements?.max_outputs_per_input || 1),
         code: s.code,
         name: s.name,
         process_type: s.process_type,
@@ -416,6 +446,7 @@ class GloboService {
     if (!roll) {
       throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
     }
+    const globoArea = await requireConfiguredProcessArea();
 
     const spec = await GloboSpecification.findByPk(specification_id, { include: [{ model: GloboSpecificationMaterial, as: 'materials' }] });
     if (!spec) {
@@ -429,7 +460,7 @@ class GloboService {
     if (!spec.is_active || !rollTransformation.compatibility(spec, roll, 'GLOBO') || !roll.route?.includes('GLOBO') || roll.next_allowed_stage !== 'GLOBO') {
       throw Object.assign(new Error('El rollo no está autorizado para Globo o la especificación no es compatible.'), { statusCode: 409 });
     }
-    const assessment = await rollTransformation.assessWip({ spec, meters: Number(roll.meters), areaId: 5 });
+    const assessment = await rollTransformation.assessWip({ spec, meters: Number(roll.meters), areaId: globoArea.id });
     const requested = new Map(missing_materials.map((item) => [Number(item.material_id), Number(item.missing_kg)]));
     if (requested.size !== assessment.missing_materials.length || assessment.missing_materials.some((item) => Math.abs((requested.get(item.material_id) ?? -1) - item.missing_kg) > 0.001)) {
       throw Object.assign(new Error('Los faltantes enviados cambiaron. Actualiza la evaluación WIP antes de solicitar a Almacén.'), { statusCode: 409, code: 'WIP_ASSESSMENT_STALE' });
@@ -456,7 +487,7 @@ class GloboService {
 
     const order = await consumptionOrderService.createOrder({
       requested_by: user_id,
-      requesting_area_id: 5, // Globo
+      requesting_area_id: globoArea.id,
       items,
       notes: orderNotes,
     });
@@ -505,6 +536,8 @@ class GloboService {
       };
     }
 
+    const globoArea = await requireConfiguredProcessArea();
+
     const cortePickup = await CorteLaminadoOrderItem.findOne({
       where: { roll_id: roll.id, status: 'PICKED' },
       include: [{ model: CorteLaminadoOrder, as: 'order', where: { destination_area_code: 'GLOBO' }, attributes: ['id', 'order_number', 'destination_area_code'] }],
@@ -518,7 +551,6 @@ class GloboService {
       };
     }
     if (cortePickup) {
-      const globoArea = await Area.findOne({ where: { code: 'GLOBO' } });
       const sourceQr = await QrCode.findByPk(roll.virgin_qr_code_id);
       const sourceTraceable = sourceQr ? await TraceableItem.findOne({ where: { qr_code_id: sourceQr.id } }) : null;
       if (!globoArea || Number(sourceTraceable?.current_area_id) !== Number(globoArea.id)) {
@@ -535,7 +567,7 @@ class GloboService {
         viajero_roll_id: roll.id,
         from_stage: roll.current_stage,
         to_stage: targetArea,
-        area_id: 5,
+        area_id: globoArea.id,
         operator_id: operator_id || null,
         action: 'BLOQUEO_RUTEO_INVALIDO',
         notes: `Intento de escaneo no autorizado en GLOBO. Ruta oficial: ${route.join(' -> ')}`,
@@ -561,7 +593,7 @@ class GloboService {
         viajero_roll_id: roll.id,
         from_stage: roll.current_stage,
         to_stage: targetArea,
-        area_id: 5,
+        area_id: globoArea.id,
         operator_id: operator_id || null,
         action: 'BLOQUEO_RUTEO_INVALIDO',
         notes: `Intento de salto de etapa a GLOBO. Se requería antes: ${roll.next_allowed_stage}`,
@@ -597,8 +629,7 @@ class GloboService {
       };
     }
 
-    const previewNewQr = `${roll.roll_code}-GLO`;
-    const allowCosts = canViewCosts(currentUser);
+        const allowCosts = canViewCosts(currentUser);
 
     return {
       is_allowed: true,
@@ -618,12 +649,14 @@ class GloboService {
       },
       compatible_specifications: compatibleSpecs.map((s) => ({
         id: s.id,
+        max_outputs_per_input: Number(s.loom_roll_requirements?.max_outputs_per_input || 1),
         code: s.code,
         name: s.name,
         process_type: s.process_type,
         cost_transformation_index: allowCosts ? Number(s.cost_transformation_index) : null,
       })),
-      preview_new_qr: previewNewQr,
+      preview_new_qr: null,
+      requires_virgin_qr: true,
     };
   }
 
@@ -634,7 +667,7 @@ class GloboService {
    * - Genera y asigna el NUEVO QR al rollo (${roll_code}-GLO)
    * - Actualiza etapa y Kardex de enrutamiento
    */
-  async transformRoll({ roll_id, specification_id, meters_out, weight_out_kg, scrap_meters = 0, scrap_weight_kg, scrap_reason, operator_id, currentUser = null, notes }) {
+  async transformRoll({ roll_id, specification_id, meters_out, weight_out_kg, outputs, idempotency_key, scrap_meters = 0, scrap_weight_kg, scrap_reason, virgin_qr_code, operator_id, currentUser = null, notes }) {
     const allowCosts = canViewCosts(currentUser);
 
     return await sequelize.transaction(async (t) => {
@@ -648,9 +681,21 @@ class GloboService {
         throw Object.assign(new Error(`El rollo con ID ${roll_id} no existe.`), { statusCode: 404 });
       }
 
-      if (roll.next_allowed_stage !== 'GLOBO' || roll.status === 'TRANSFORMADO' || !roll.is_active || !roll.route?.includes('GLOBO')) {
-        throw Object.assign(new Error(`El rollo no está autorizado para transformación en GLOBO. Siguiente etapa oficial: ${roll.next_allowed_stage}`), { statusCode: 400 });
+      const idempotencyKey = String(idempotency_key || '').trim();
+      const idempotencyInputs = Array.isArray(outputs) ? outputs : [{ virgin_qr_code, meters_out, weight_out_kg }];
+      const inputQrCode = idempotencyInputQr(roll.stages_history, idempotencyKey, roll.qr_code);
+      const requestHash = hashTransformationRequest({
+        roll_id, input_qr_code: inputQrCode, specification_id,
+        outputs: idempotencyInputs, scrap_meters, scrap_weight_kg, scrap_reason, notes,
+      });
+      const replay = idempotentResult(roll.stages_history, idempotencyKey, requestHash, operator_id);
+      if (replay) return applyCostVisibility(replay, allowCosts);
+
+      const routeState = getGloboRouteState(roll);
+      if (!routeState || !routeState.isNext || !routeState.isAtPreviousStage || roll.status === 'TRANSFORMADO' || !roll.is_active) {
+        throw Object.assign(new Error('El rollo no está autorizado para transformación en Liner/Globo. Siguiente etapa oficial: ' + roll.next_allowed_stage), { statusCode: 400 });
       }
+      const globoArea = await requireConfiguredProcessArea(t);
       const pickedOrderItem = await CorteLaminadoOrderItem.findOne({
         where: { roll_id: roll.id, status: 'PICKED' },
         include: [{ model: CorteLaminadoOrder, as: 'order', where: { destination_area_code: 'GLOBO' } }],
@@ -660,7 +705,6 @@ class GloboService {
         throw Object.assign(new Error('La orden de Corte debe recoger este rollo y transferirlo al WIP de Globo antes de iniciar la transformación.'), { statusCode: 409, code: 'CORTE_ORDER_PICKUP_REQUIRED' });
       }
       if (pickedOrderItem) {
-        const globoArea = await Area.findOne({ where: { code: 'GLOBO' }, transaction: t });
         const qrAtGlobo = await QrCode.findByPk(roll.virgin_qr_code_id, { transaction: t, lock: t.LOCK.UPDATE });
         const traceableAtGlobo = qrAtGlobo ? await TraceableItem.findOne({ where: { qr_code_id: qrAtGlobo.id }, transaction: t, lock: t.LOCK.UPDATE }) : null;
         if (!globoArea || Number(traceableAtGlobo?.current_area_id) !== Number(globoArea.id)) {
@@ -685,19 +729,32 @@ class GloboService {
         throw Object.assign(new Error('La especificación está inactiva o no es compatible con el rollo.'), { statusCode: 409, code: 'SPEC_NOT_COMPATIBLE' });
       }
 
-      const outMeters = Number(meters_out || roll.meters);
-      const outWeight = Number(weight_out_kg || roll.weight_kg);
       const scrapMeters = Number(scrap_meters || 0);
-      const processedMeters = Number((outMeters + scrapMeters).toFixed(2));
       const telaresScrapObservations = await telaresScrapObservationService.listForRoll(roll.id, t);
       const telaresScrapMeters = Number(telaresScrapObservations.reduce((sum, item) => sum + Number(item.scrap_meters), 0).toFixed(2));
       const telaresScrapWeightKg = Number(telaresScrapObservations.reduce((sum, item) => sum + Number(item.estimated_weight_kg), 0).toFixed(3));
-
       const scrapWeight = scrap_weight_kg === undefined || scrap_weight_kg === '' ? null : Number(scrap_weight_kg);
+      const outputPlan = normalizeRollOutputs({
+        specification: spec,
+        outputs,
+        virgin_qr_code,
+        meters_out: meters_out == null ? roll.meters : meters_out,
+        weight_out_kg: weight_out_kg == null ? roll.weight_kg : weight_out_kg,
+        input_meters: Number(roll.meters),
+        input_weight_kg: Number(roll.weight_kg),
+        scrap_meters: scrapMeters,
+        telares_scrap_meters: telaresScrapMeters,
+      });
+      const outMeters = outputPlan.total_meters_out;
+      const outWeight = outputPlan.total_weight_out_kg;
+      const processedMeters = Number((outMeters + scrapMeters).toFixed(2));
+      if (outputPlan.output_count > 1 && !idempotencyKey) {
+        throw Object.assign(new Error('La transformación de varios rollos requiere una clave de reintento.'), { statusCode: 400, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+      }
       if (!(outMeters > 0) || !(outWeight > 0) || !Number.isFinite(scrapMeters) || scrapMeters < 0 || (scrapWeight !== null && (!Number.isFinite(scrapWeight) || scrapWeight < 0 || scrapWeight > Number(roll.weight_kg) + 0.01)) || Math.abs(processedMeters + telaresScrapMeters - Number(roll.meters)) > 0.02) {
         throw Object.assign(new Error(`La producción buena (${outMeters} m), merma de proceso (${scrapMeters} m) y defecto de Telares (${telaresScrapMeters} m) deben cubrir ${roll.meters} m de entrada.`), { statusCode: 400, code: 'PROCESS_METER_BALANCE' });
       }
-      const { consumed: consumedMaterialsSummary, sourceQrConsumptions, materialCost: totalStageMaterialCost } = await rollTransformation.consumeWip({ spec, meters: processedMeters, areaId: 5, transaction: t, performedBy: operator_id });
+      const { consumed: consumedMaterialsSummary, sourceQrConsumptions, materialCost: totalStageMaterialCost } = await rollTransformation.consumeWip({ spec, meters: processedMeters, areaId: globoArea.id, transaction: t, performedBy: operator_id });
 
       // 2. Calcular Nuevo Costo Transformado
       const previousCost = Number(roll.calculated_roll_cost || 0);
@@ -705,57 +762,50 @@ class GloboService {
       const newTransformedCost = Number(((previousCost + totalStageMaterialCost) * transformationIndex).toFixed(4));
 
       // 3. Generar Nuevo QR para el Rollo Transformado
-      const newQrCodeString = `${roll.roll_code}-GLO`;
-      const route = Array.isArray(roll.route) && roll.route.length > 0 ? roll.route : ['TELARES', 'GLOBO', 'CORTE'];
+      const newQrCodeString = outputPlan.outputs[0].virgin_qr_code;
+      const route = routeState.route;
       const globoIdx = route.indexOf('GLOBO');
-      const nextStage = 'CORTE';
-      if (globoIdx < 0 || route[globoIdx + 1] !== 'CORTE') {
-        throw Object.assign(new Error('La ruta de Liner/Globo debe continuar obligatoriamente a Corte. Corrige la ruta antes de transformar el rollo.'), { statusCode: 409, code: 'GLOBO_MUST_ROUTE_TO_CORTE' });
+      const nextStage = globoIdx + 1 < route.length ? route[globoIdx + 1] : 'TERMINADO';
+      const isAwaitingCutDispatch = nextStage === 'CORTE';
+      const isAwaitingSale = nextStage === 'VENTA';
+      const isRouteComplete = nextStage === 'TERMINADO' || isAwaitingSale;
+      if (outputPlan.output_count > 1) {
+        return executeMultiRollTransformation({
+          transaction: t, roll, spec, areaCode: 'GLOBO', areaId: globoArea.id, outputs: outputPlan.outputs,
+          nextStage, isAwaitingSale, isAwaitingCutDispatch, isRouteComplete, pickedOrderItem,
+          sourceQrConsumptions, consumedMaterialsSummary: applyCostVisibility({ consumed_materials: consumedMaterialsSummary }, allowCosts).consumed_materials, processedMeters, scrapMeters, scrapWeightKg: scrapWeight,
+          scrapReason: scrap_reason, telaresScrapObservations, telaresScrapMeters, telaresScrapWeightKg,
+          operatorId: operator_id, notes, idempotencyKey, requestHash, newTransformedCost,
+          totalStageMaterialCost, previousCost, allowCosts,
+        });
       }
 
-      let batch = await QrBatch.findOne({ transaction: t });
-      if (!batch) {
-        batch = await QrBatch.create(
-          {
-            batch_number: 'BATCH-GLOBO-001',
-            total_qrs: 5000,
-            type: 'GLOBO_PTI_TRANSFORM',
-            created_by: operator_id || roll.operator_id || 1,
-          },
-          { transaction: t }
-        );
+      const qrRecord = await QrCode.findOne({ where: { qr_code: newQrCodeString }, transaction: t, lock: t.LOCK.UPDATE });
+      const virginStatuses = new Set(['UNASSIGNED', 'ASSIGNED', 'GENERATED', 'AVAILABLE']);
+      if (!qrRecord || !qrRecord.is_active || Number(qrRecord.assigned_area_id) !== Number(globoArea.id)
+        || !virginStatuses.has(String(qrRecord.status || '').toUpperCase()) || qrRecord.entity_type || qrRecord.entity_id) {
+        throw Object.assign(new Error('El QR escaneado no existe, no está virgen o no pertenece al lote de Liner/Globo.'), { statusCode: 409, code: 'GLOBO_OUTPUT_VIRGIN_QR_INVALID' });
+      }
+      if (await TraceableItem.findOne({ where: { qr_code_id: qrRecord.id }, transaction: t, lock: t.LOCK.UPDATE })) {
+        throw Object.assign(new Error('El QR ya tiene trazabilidad y no puede reutilizarse.'), { statusCode: 409, code: 'GLOBO_OUTPUT_QR_ALREADY_USED' });
       }
 
-      const duplicateQr = await QrCode.findOne({ where: { qr_code: newQrCodeString }, transaction: t, lock: t.LOCK.UPDATE });
-      if (duplicateQr) throw Object.assign(new Error(`El QR ${newQrCodeString} ya existe; se bloqueó la transformación para evitar reutilizarlo.`), { statusCode: 409, code: 'QR_ALREADY_ASSIGNED' });
-      const qrRecord = await QrCode.create(
-          {
-            serial: Date.now() + Math.floor(Math.random() * 100000),
-            qr_code: newQrCodeString,
-            batch_id: batch.id,
-            purpose: 'TRANSFORMED_GLOBO_PTI',
-            assigned_area_id: 5,
-            status: 'ACTIVE',
-            created_by: operator_id || roll.operator_id || 1,
-            is_active: true,
-          },
-          { transaction: t }
-        );
-
+      const specificationSnapshot = buildRollSpecificationSnapshot(spec, 'GLOBO', roll.route);
       const outputTraceable = await TraceableItem.create({
         qr_code_id: qrRecord.id,
-        item_type: nextStage === 'CORTE' ? 'FINISHED_PRODUCT' : 'INTERMEDIATE_PRODUCT',
+        item_type: isRouteComplete ? 'FINISHED_PRODUCT' : 'INTERMEDIATE_PRODUCT',
         product_name: spec.output_product_name,
-        origin_area_id: 5,
-        current_area_id: 5,
+        origin_area_id: globoArea.id,
+        current_area_id: globoArea.id,
         quantity_initial: outWeight,
         quantity_current: outWeight,
         unit: 'KG',
-        status: 'DISPONIBLE',
-        metadata: { output_pti_code: spec.output_pti_code, specification_id: spec.id, specification_code: spec.code, meters: outMeters, scrap_meters: scrapMeters },
+        status: isAwaitingSale ? 'PENDIENTE_VENTA' : isAwaitingCutDispatch ? 'PENDIENTE_TRANSFERENCIA' : 'DISPONIBLE',
+        location: isAwaitingSale ? 'En espera de Venta' : isAwaitingCutDispatch ? 'Liner/Globo · pendiente de despacho a Corte' : 'WIP Liner/Globo',
+        metadata: { output_pti_code: spec.output_pti_code, specification_id: spec.id, specification_code: spec.code, meters: outMeters, scrap_meters: scrapMeters, configuration_snapshot: specificationSnapshot },
         created_by: operator_id || null,
       }, { transaction: t });
-      await TraceabilityMovement.create({ traceable_item_id: outputTraceable.id, qr_code_id: qrRecord.id, movement_type: nextStage === 'CORTE' ? 'FINALIZACION' : 'GENERACION_INTERMEDIA', from_area_id: 5, to_area_id: 5, quantity: outWeight, unit: 'KG', balance_after: outWeight, reference_folio: spec.code, notes: `Generación de PTI ${spec.output_pti_code} en Globo`, metadata: { output_qr: newQrCodeString, meters: outMeters, specification_code: spec.code }, performed_by: operator_id || null }, { transaction: t });
+      await TraceabilityMovement.create({ traceable_item_id: outputTraceable.id, qr_code_id: qrRecord.id, movement_type: isRouteComplete ? 'FINALIZACION' : 'GENERACION_INTERMEDIA', from_area_id: globoArea.id, to_area_id: globoArea.id, quantity: outWeight, unit: 'KG', balance_after: outWeight, reference_folio: spec.code, notes: `Generación de PTI ${spec.output_pti_code} en Globo`, metadata: { output_qr: newQrCodeString, meters: outMeters, specification_code: spec.code }, performed_by: operator_id || null }, { transaction: t });
       for (const source of sourceQrConsumptions) {
         const generatedShare = outWeight * source.quantity_used_kg / Math.max(sourceQrConsumptions.reduce((sum, row) => sum + row.quantity_used_kg, 0), 0.001);
         await TraceabilityLink.create({
@@ -768,7 +818,7 @@ class GloboService {
           quantity_generated: Number(generatedShare.toFixed(3)),
           scrap_quantity: scrapWeight > 0 ? Number((scrapWeight * source.quantity_used_kg / Math.max(sourceQrConsumptions.reduce((sum, row) => sum + row.quantity_used_kg, 0), 0.001)).toFixed(3)) : 0,
           unit: 'KG',
-          process_area_id: 5,
+          process_area_id: globoArea.id,
           notes: `Consumo de ${source.qr_code} para ${spec.output_pti_code}`,
           metadata: { material_id: source.material_id, specification_code: spec.code, processed_meters: processedMeters },
           created_by: operator_id || null,
@@ -783,7 +833,7 @@ class GloboService {
             parent_traceable_item_id: previousTraceable.id, child_traceable_item_id: outputTraceable.id,
             parent_qr_code_id: previousQr.id, child_qr_code_id: qrRecord.id, link_type: 'TRANSFORMACION',
             quantity_used: Number(roll.weight_kg), quantity_generated: outWeight,
-            scrap_quantity: Number((Number(scrap_weight_kg || 0) + telaresScrapWeightKg).toFixed(3)), unit: 'KG', process_area_id: 5,
+            scrap_quantity: Number((Number(scrap_weight_kg || 0) + telaresScrapWeightKg).toFixed(3)), unit: 'KG', process_area_id: globoArea.id,
             notes: `Transformación de rollo en GLOBO; PTI ${spec.output_pti_code}`,
             metadata: { input_meters: Number(roll.meters), good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_observation_ids: telaresScrapObservations.map((item) => item.id), scrap_reason: scrap_reason || null },
             created_by: operator_id || null,
@@ -791,12 +841,12 @@ class GloboService {
           previousTraceable.quantity_current = 0;
           previousTraceable.status = 'CONSUMIDO';
           await previousTraceable.save({ transaction: t });
-          await TraceabilityMovement.create({ traceable_item_id: previousTraceable.id, qr_code_id: previousQr.id, movement_type: 'CONSUMO_PROCESO', from_area_id: 5, to_area_id: 5, quantity: Number(roll.weight_kg), unit: 'KG', balance_after: 0, reference_folio: spec.code, notes: `Transformado a PTI ${spec.output_pti_code}`, metadata: { output_qr: newQrCodeString, good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_weight_estimated_kg: telaresScrapWeightKg }, performed_by: operator_id || null }, { transaction: t });
+          await TraceabilityMovement.create({ traceable_item_id: previousTraceable.id, qr_code_id: previousQr.id, movement_type: 'CONSUMO_PROCESO', from_area_id: globoArea.id, to_area_id: globoArea.id, quantity: Number(roll.weight_kg), unit: 'KG', balance_after: 0, reference_folio: spec.code, notes: `Transformado a PTI ${spec.output_pti_code}`, metadata: { output_qr: newQrCodeString, good_meters: outMeters, process_scrap_meters: scrapMeters, telares_scrap_meters: telaresScrapMeters, telares_scrap_weight_estimated_kg: telaresScrapWeightKg }, performed_by: operator_id || null }, { transaction: t });
         }
       }
       if (scrapMeters > 0 || Number(scrap_weight_kg || 0) > 0) {
         if (!previousQr) throw Object.assign(new Error('No se pudo identificar el QR de origen para registrar la merma.'), { statusCode: 409 });
-        await AreaProcessScrapLog.create({ area_id: 5, viajero_roll_id: roll.id, source_qr_code_id: previousQr.id, output_qr_code_id: qrRecord.id, output_pti_code: spec.output_pti_code, specification_code: spec.code, processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, good_weight_kg: outWeight, scrap_weight_kg: scrapWeight, reason: scrap_reason || null, notes: notes || null, recorded_by: operator_id || null }, { transaction: t });
+        await AreaProcessScrapLog.create({ area_id: globoArea.id, viajero_roll_id: roll.id, source_qr_code_id: previousQr.id, output_qr_code_id: qrRecord.id, output_pti_code: spec.output_pti_code, specification_code: spec.code, processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, good_weight_kg: outWeight, scrap_weight_kg: scrapWeight, reason: scrap_reason || null, notes: notes || null, recorded_by: operator_id || null }, { transaction: t });
       }
 
       // 5. Actualizar Historial y Rollo
@@ -808,6 +858,7 @@ class GloboService {
         new_qr_code: newQrCodeString,
         specification_id: spec.id,
         specification_code: spec.code,
+        configuration_snapshot: specificationSnapshot,
         meters_in: Number(roll.meters),
         processed_meters: processedMeters,
         scrap_meters: scrapMeters,
@@ -831,8 +882,10 @@ class GloboService {
           current_stage: 'GLOBO',
           next_allowed_stage: nextStage,
           qr_code: newQrCodeString,
+          virgin_qr_code_id: qrRecord.id,
           meters: outMeters,
           weight_kg: outWeight,
+          status: isAwaitingSale ? 'PENDIENTE_VENTA' : isAwaitingCutDispatch ? 'PENDIENTE_TRANSFERENCIA' : isRouteComplete ? 'TRANSFORMADO' : 'DISPONIBLE',
           calculated_roll_cost: newTransformedCost,
           stages_history: history,
         },
@@ -845,13 +898,16 @@ class GloboService {
         transaction: t,
       });
       for (const item of pickedOrderItems) {
-        await item.update({ status: 'PROCESSED', processed_at: new Date() }, { transaction: t });
+        await item.update({ status: isAwaitingCutDispatch ? 'AWAITING_DISPATCH' : 'PROCESSED', processed_at: new Date() }, { transaction: t });
         const unfinished = await CorteLaminadoOrderItem.count({ where: { order_id: item.order_id, status: { [Op.in]: ['REQUESTED', 'PICKED'] } }, transaction: t });
-        if (unfinished === 0) await CorteLaminadoOrder.update({ status: 'PROCESSED' }, { where: { id: item.order_id }, transaction: t });
+        if (unfinished === 0) {
+          const awaitingDispatch = await CorteLaminadoOrderItem.count({ where: { order_id: item.order_id, status: 'AWAITING_DISPATCH' }, transaction: t });
+          await CorteLaminadoOrder.update({ status: awaitingDispatch ? 'AWAITING_DISPATCH' : 'PROCESSED' }, { where: { id: item.order_id }, transaction: t });
+        }
       }
 
       if (previousQr) await previousQr.update({ status: 'TRANSFORMED', is_active: false }, { transaction: t });
-      await qrRecord.update({ status: 'ACTIVE', assigned_area_id: 5 }, { transaction: t });
+      await qrRecord.update({ status: 'ACTIVE', assigned_area_id: globoArea.id, current_area_id: globoArea.id, entity_type: 'VIAJERO_ROLL', entity_id: roll.id, used_by: operator_id || null, used_at: new Date() }, { transaction: t });
 
       // 6. Registrar en Kardex de Enrutamiento
       await ViajeroRoutingLog.create(
@@ -859,7 +915,7 @@ class GloboService {
           viajero_roll_id: roll.id,
           from_stage: 'TELARES',
           to_stage: 'GLOBO',
-          area_id: 5,
+          area_id: globoArea.id,
           operator_id: operator_id,
           action: 'TRANSFORMACION_AREA',
           meters_in: roll.meters,
@@ -874,25 +930,25 @@ class GloboService {
       // 7. Si la siguiente estación es LAMINADO, notificar a sus supervisores
       if (nextStage === 'LAMINADO') {
         {
-          const targetRole = await Role.findOne({ where: { code: 'SUPERVISOR_LAMINADO' } });
-          const adminRole = await Role.findOne({ where: { code: 'ADMIN_LAMINADO' } });
+          const targetRole = await Role.findOne({ where: { code: 'SUPERVISOR_LAMINADO' }, transaction: t });
+          const adminRole = await Role.findOne({ where: { code: 'ADMIN_LAMINADO' }, transaction: t });
           const roleIds = [targetRole?.id, adminRole?.id].filter(Boolean);
           if (roleIds.length > 0) {
-            const supervisors = await User.findAll({ where: { role_id: { [Op.in]: roleIds }, is_active: true } });
+            const supervisors = await User.findAll({ where: { role_id: { [Op.in]: roleIds }, is_active: true }, transaction: t });
             for (const sup of supervisors) {
               await Notification.create({
                 recipient_id: sup.id,
                 sender_id: operator_id,
                 type: 'INFO',
                 title: 'Rollo de Globo Encaminado a Laminado',
-                message: `El Rollo ${newQrCodeString} (${outMeters} m, ${outWeight} kg) ha completado Globo y avanza a Laminado.`,
-              });
+                message: 'Rollo ' + newQrCodeString + ' completó Liner/Globo y avanza a Laminado.',
+              }, { transaction: t });
             }
           }
         }
       }
 
-      return {
+      const result = {
         success: true,
         roll: {
           id: roll.id,
@@ -907,10 +963,18 @@ class GloboService {
         },
         new_qr_code: newQrCodeString,
         new_transformed_cost: allowCosts ? newTransformedCost : null,
-        consumed_materials: consumedMaterialsSummary,
+        consumed_materials: applyCostVisibility({ consumed_materials: consumedMaterialsSummary }, allowCosts).consumed_materials,
         scrap: { processed_meters: processedMeters, good_meters: outMeters, scrap_meters: scrapMeters, scrap_weight_kg: scrap_weight_kg == null ? null : Number(scrap_weight_kg) },
         message: `✔ Rollo transformado exitosamente en GLOBO. Nuevo QR asignado: ${newQrCodeString}`,
       };
+      if (idempotencyKey) {
+        const entry = history[history.length - 1];
+        entry.idempotency_key = idempotencyKey;
+        entry.idempotency_payload_hash = requestHash;
+        entry.idempotent_result = result;
+        await roll.update({ stages_history: history }, { transaction: t });
+      }
+      return result;
     });
   }
 }

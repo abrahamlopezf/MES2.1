@@ -410,6 +410,12 @@ export interface AvailableCart {
   tare_weight_kg: number | null;
   net_weight_kg: number | null;
   gross_weight_kg: number | null;
+  weighed_material_net_weight_kg?: number | null;
+  weighed_gross_weight_kg?: number | null;
+  weighed_quantity_spools?: number | null;
+  weighed_at?: string | null;
+  weighing_matches_balance?: boolean;
+  weight_source?: 'BASCULA' | 'ESTIMADO_ESTANDAR' | 'PENDIENTE';
   status: string;
   pti_product: {
     id: number;
@@ -419,14 +425,39 @@ export interface AvailableCart {
     denier: number | null;
     tape_width_mm?: number | null;
     extrusion_machine_number?: number | null;
+    unit_weight_kg?: number | null;
+    net_unit_weight_kg?: number | null;
+    empty_spool_weight_kg?: number | null;
+    unit_weight_includes_spool_tare?: boolean | null;
   } | null;
   valuation_mxn: number | null;
+}
+
+export interface FloorWipItem {
+  id: number;
+  pti_product_id: number;
+  code: string;
+  name: string;
+  color: string | null;
+  quantity_remaining_spools: number;
+  unit_weight_kg: number;
+  quantity_kg: number;
+  source_rack_id: number | null;
+  source_qr_code: string | null;
+  destination_subarea_id: number | null;
+  received_at: string;
+  weight_source: string;
+  source_weighed_gross_weight_kg_snapshot: number | null;
+  source_weighed_material_net_weight_kg_snapshot: number | null;
+  source_weighed_quantity_spools_snapshot: number | null;
+  source_weighed_at_snapshot: string | null;
 }
 
 export interface WipSummaryResponse {
   macro: WipSummaryMacro;
   transfer_mode: 'RACK_PARTIAL' | 'CART_FULL';
   available_carts: AvailableCart[];
+  floor_wip?: FloorWipItem[];
   looms: LoomWipItem[];
 }
 

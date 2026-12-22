@@ -1,10 +1,30 @@
 // Forzar zona horaria oficial del sistema a CDMX (CST / UTC-6)
 process.env.TZ = process.env.TZ || 'America/Mexico_City';
-require('dotenv').config();
+const path = require('path');
+const dotenv = require('dotenv');
+dotenv.config();
+if (process.env.DB_TEST_PROFILE === 'disposable') {
+  dotenv.config({ path: path.resolve(__dirname, '../../.env.disposable.local'), override: true });
+}
 
 const { validateAndResolveDbConfig } = require('./dbGuard');
 
 const dbConfig = validateAndResolveDbConfig(process.env);
+
+if (dbConfig.isRemoteEnv) {
+  const origins = String(process.env.CLIENT_URL || '').split(',').map((origin) => origin.trim()).filter(Boolean);
+  if (!origins.length) {
+    throw new Error(`CLIENT_URL es obligatorio en APP_ENV='${dbConfig.appEnv}'.`);
+  }
+  for (const origin of origins) {
+    let parsed;
+    try { parsed = new URL(origin); } catch { parsed = null; }
+    if (!parsed || parsed.protocol !== 'https:' || parsed.origin !== origin.replace(/\/$/, '') ||
+        ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname) || parsed.hostname.endsWith('.example.com')) {
+      throw new Error(`CLIENT_URL debe contener únicamente orígenes HTTPS autorizados para APP_ENV='${dbConfig.appEnv}'.`);
+    }
+  }
+}
 
 const env = {
   timezone: process.env.TIMEZONE || 'America/Mexico_City',

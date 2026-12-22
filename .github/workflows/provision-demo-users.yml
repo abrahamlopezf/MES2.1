@@ -44,8 +44,12 @@ permissions:
 
 jobs:
   provision:
-    if: github.event.inputs.target_environment == 'uat' && github.event.inputs.confirm == 'PROVISION_UAT'
+    if: github.event.inputs.target_environment == 'uat' && github.event.inputs.confirm == 'PROVISION_UAT' && github.ref == 'refs/heads/uat'
     environment: uat
+    concurrency:
+      group: traceflow-database-write
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -65,12 +69,33 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Create demo accounts in UAT
-        run: node src/scripts/provision-demo-users.js
+      - name: Validate UTA destination and database state
+        run: |
+          node -e "const target=require('./src/config/dbGuard').assertExpectedRemoteDatabaseTarget(process.env); console.log('Destino validado:', target.appEnv, target.host, target.database);"
+          node src/scripts/validate-migration.js
         env:
           APP_ENV: uat
           NODE_ENV: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_URL: ${{ vars.CLIENT_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DATABASE_EXPECTED_APP_ENV: ${{ vars.DATABASE_EXPECTED_APP_ENV }}
+          DATABASE_EXPECTED_HOST: ${{ vars.DATABASE_EXPECTED_HOST }}
+          DATABASE_EXPECTED_NAME: ${{ vars.DATABASE_EXPECTED_NAME }}
+
+      - name: Create demo accounts in UAT
+        run: |
+          node -e "const target=require('./src/config/dbGuard').assertExpectedRemoteDatabaseTarget(process.env); console.log('Destino validado:', target.appEnv, target.host, target.database);"
+          node src/scripts/provision-demo-users.js
+        env:
+          APP_ENV: uat
+          NODE_ENV: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_URL: ${{ vars.CLIENT_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DATABASE_EXPECTED_APP_ENV: ${{ vars.DATABASE_EXPECTED_APP_ENV }}
+          DATABASE_EXPECTED_HOST: ${{ vars.DATABASE_EXPECTED_HOST }}
+          DATABASE_EXPECTED_NAME: ${{ vars.DATABASE_EXPECTED_NAME }}
           DEMO_SUPERVISOR_USERNAME: ${{ inputs.supervisor_username }}
           DEMO_SUPERVISOR_EMAIL: ${{ inputs.supervisor_email }}
           DEMO_SUPERVISOR_PASSWORD: ${{ secrets.DEMO_SUPERVISOR_PASSWORD }}

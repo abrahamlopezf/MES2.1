@@ -83,7 +83,7 @@ export const GloboWipPage: React.FC = () => {
               <Airplay className="h-6 w-6" />
             </span>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
-              WIP Interno & Piso de Globo
+              WIP interno y de piso de Liner/Globo
             </h1>
           </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">

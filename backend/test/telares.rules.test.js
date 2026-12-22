@@ -6,7 +6,7 @@ const models = require('../src/database/models');
 const telaresService = require('../src/modules/telares/telares.service');
 const { validateOperatorWeightCoverage, validateOutputMeasures, getBomPtiProductIds, assertPtiIncludedInBom } = require('../src/modules/telares/productionRules');
 
-test('normalizeProductionRoute valida destinos de Diagrama 1 (ROLLO_TELA) y bloquea GLOBO', () => {
+test('normalizeProductionRoute accepts the configured Liner (Globo) path for ROLLO_TELA', () => {
   assert.deepEqual(
     telaresService.normalizeProductionRoute(['TELARES', 'LAMINADO', 'CORTE'], 'ROLLO_TELA'),
     ['TELARES', 'LAMINADO', 'CORTE']
@@ -23,14 +23,13 @@ test('normalizeProductionRoute valida destinos de Diagrama 1 (ROLLO_TELA) y bloq
     telaresService.normalizeProductionRoute(['TELARES', 'Almacén'], 'ROLLO_TELA'),
     ['TELARES', 'ALMACEN']
   );
-
-  assert.throws(
-    () => telaresService.normalizeProductionRoute(['TELARES', 'GLOBO', 'CORTE'], 'ROLLO_TELA'),
-    (err) => err.statusCode === 400 && err.code === 'GLOBO_NOT_ALLOWED_FOR_TELARES_OUTPUT'
+  assert.deepEqual(
+    telaresService.normalizeProductionRoute(['TELARES', 'Liner (Globo)', 'CORTE'], 'ROLLO_TELA'),
+    ['TELARES', 'GLOBO', 'CORTE']
   );
 });
 
-test('normalizeProductionRoute valida destinos de Diagrama 2 (BANDA y CINTA) y bloquea GLOBO/LAMINADO', () => {
+test('normalizeProductionRoute validates Banda/Cinta destinations and blocks Liner (Globo)/Laminado', () => {
   assert.deepEqual(
     telaresService.normalizeProductionRoute(['TELARES', 'Corte de banda'], 'BANDA'),
     ['TELARES', 'CORTE']
@@ -46,7 +45,7 @@ test('normalizeProductionRoute valida destinos de Diagrama 2 (BANDA y CINTA) y b
 
   assert.throws(
     () => telaresService.normalizeProductionRoute(['TELARES', 'GLOBO', 'CORTE'], 'BANDA'),
-    (err) => err.statusCode === 400 && err.code === 'GLOBO_NOT_ALLOWED_FOR_TELARES_OUTPUT'
+    (err) => err.statusCode === 400 && err.code === 'INVALID_BANDA_CINTA_ROUTE'
   );
   assert.throws(
     () => telaresService.normalizeProductionRoute(['TELARES', 'LAMINADO', 'CORTE'], 'CINTA'),
@@ -376,6 +375,69 @@ test('finishLoomRun cierra una corrida activa EN_PROCESO y libera el telar a DIS
     assert.ok(runUpdatedWith.finished_at instanceof Date);
     assert.match(runUpdatedWith.notes, /Cambio de orden/);
     assert.deepEqual(loomUpdatedWith, { status: 'DISPONIBLE' });
+  } finally {
+    models.sequelize.transaction = prevTransaction;
+    models.LoomRun.findByPk = prevFindRun;
+    models.Loom.findByPk = prevFindLoom;
+  }
+});
+
+test('finishLoomRun permite recuperación manual de una corrida del día anterior sin alterar medidas, WIP ni custodia', async () => {
+  const prevTransaction = models.sequelize.transaction;
+  const prevFindRun = models.LoomRun.findByPk;
+  const prevFindLoom = models.Loom.findByPk;
+  const runBefore = {
+    id: 56,
+    folio: 'RUN-TEL-STALE-TEST',
+    loom_id: 11,
+    bom_id: 4,
+    status: 'EN_PROCESO',
+    created_at: new Date('2026-12-17T14:00:00.000Z'),
+    meters_planned: 1200,
+    meters_produced: 840,
+    total_weight_produced_kg: 63.5,
+    rolls_produced_count: 2,
+    notes: 'Run histórico de prueba',
+  };
+  const loomBefore = {
+    id: 11,
+    status: 'EN_PRODUCCION',
+    current_spools_count: 600,
+    current_wip_kg: 63.5,
+    active_warp_rack_id: 501,
+    active_weft_rack_id: 502,
+  };
+  const run = {
+    ...runBefore,
+    loom: { id: 11, name: 'Telar de prueba' },
+    update: async function (values) { Object.assign(this, values); },
+  };
+  const loom = {
+    ...loomBefore,
+    update: async function (values) { Object.assign(this, values); },
+  };
+
+  models.sequelize.transaction = async () => ({
+    LOCK: { UPDATE: 'UPDATE' },
+    commit: async () => {},
+    rollback: async () => {},
+  });
+  models.LoomRun.findByPk = async () => run;
+  models.Loom.findByPk = async () => loom;
+
+  try {
+    await telaresService.finishLoomRun({ run_id: 56, operator_id: 1, notes: 'Recuperación manual de turno anterior' });
+
+    assert.equal(run.status, 'FINALIZADA');
+    assert.ok(run.finished_at instanceof Date);
+    for (const field of ['meters_planned', 'meters_produced', 'total_weight_produced_kg', 'rolls_produced_count', 'bom_id']) {
+      assert.equal(run[field], runBefore[field], `${field} debe conservar su saldo/evidencia original`);
+    }
+    assert.equal(loom.current_spools_count, loomBefore.current_spools_count);
+    assert.equal(loom.current_wip_kg, loomBefore.current_wip_kg);
+    assert.equal(loom.active_warp_rack_id, loomBefore.active_warp_rack_id);
+    assert.equal(loom.active_weft_rack_id, loomBefore.active_weft_rack_id);
+    assert.equal(loom.status, 'DISPONIBLE');
   } finally {
     models.sequelize.transaction = prevTransaction;
     models.LoomRun.findByPk = prevFindRun;

@@ -132,6 +132,26 @@ export const MixingTerminalPage: React.FC = () => {
     setIsCreatingDirectMix(true);
   };
 
+  const handleRefresh = async () => {
+    const refetches = [refetchHistory()];
+    if (SHOW_TICKETS) refetches.push(refetchTickets());
+
+    const failures = await Promise.all(refetches.map(async (refetch) => {
+      try {
+        return (await refetch).isError;
+      } catch {
+        return true;
+      }
+    }));
+
+    if (failures.some(Boolean)) {
+      toast.error('No se pudo actualizar la información del Centro de Mezclado.');
+      return;
+    }
+
+    toast.success('Historial actualizado.');
+  };
+
   return (
       <div className="extrusion-workspace min-h-screen p-4 sm:p-6 lg:p-8 max-w-[1600px] mx-auto w-full flex flex-col gap-5 pb-32">
       {/* Header Banner Estandarizado */}
@@ -174,11 +194,7 @@ export const MixingTerminalPage: React.FC = () => {
               <>
                 <Button
                   variant="outline"
-                  onClick={() => {
-                    if (SHOW_TICKETS) refetchTickets();
-                    refetchHistory();
-                    toast.info('Historial actualizado.');
-                  }}
+                  onClick={handleRefresh}
                   className="min-h-12 gap-2 px-4 text-sm font-bold border border-border"
                   title="Refrescar datos"
                 >
@@ -389,12 +405,13 @@ export const MixingTerminalPage: React.FC = () => {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   {/* 1. Filtro por Fórmula */}
                   <div className="min-w-0 space-y-1.5">
-                    <label className="text-sm font-bold text-foreground flex items-center gap-2">
+                    <label htmlFor="mixing-history-formula-filter" className="text-sm font-bold text-foreground flex items-center gap-2">
                       <Icon name="science" size={14} className="text-primary" />
                       <span>Filtrar por Fórmula</span>
                     </label>
                     <div className="relative">
                       <select
+                        id="mixing-history-formula-filter"
                         value={historyFormulaFilter}
                         onChange={(e) => setHistoryFormulaFilter(e.target.value)}
                         className="h-14 w-full bg-background border border-border rounded-xl pl-3 pr-8 text-base font-semibold text-foreground focus:ring-2 focus:ring-primary focus:border-primary outline-none appearance-none cursor-pointer"
@@ -414,12 +431,13 @@ export const MixingTerminalPage: React.FC = () => {
 
                   {/* 2. Orden por Fecha */}
                   <div className="min-w-0 space-y-1.5">
-                    <label className="text-sm font-bold text-foreground flex items-center gap-2">
+                    <label htmlFor="mixing-history-sort-order" className="text-sm font-bold text-foreground flex items-center gap-2">
                       <Icon name="sort" size={14} className="text-primary" />
                       <span>Orden por Fecha</span>
                     </label>
                     <div className="relative">
                       <select
+                        id="mixing-history-sort-order"
                         value={historySortOrder}
                         onChange={(e) => setHistorySortOrder(e.target.value as 'ASC' | 'DESC')}
                         className="h-14 w-full bg-background border border-border rounded-xl pl-3 pr-8 text-base font-semibold text-foreground focus:ring-2 focus:ring-primary focus:border-primary outline-none appearance-none cursor-pointer"

@@ -3,7 +3,9 @@ require('dotenv').config();
  * Script de validación integral para los Puntos 1 al 7
  * Ejecuta validaciones contra el Backend local (puerto 4000)
  */
-const API_BASE = 'http://localhost:4000/api';
+const API_BASE = 'http://127.0.0.1:4001/api';
+const { sequelize } = require('../config/database');
+const { assertDisposableApiTarget } = require('./testWriteGuard');
 
 async function req(method, endpoint, body = null, token = null) {
   const headers = { 'Content-Type': 'application/json' };
@@ -26,6 +28,7 @@ async function req(method, endpoint, body = null, token = null) {
 }
 
 async function runValidation() {
+  await assertDisposableApiTarget(API_BASE, sequelize);
   console.log('====================================================');
   console.log(' INICIANDO VALIDACIÓN COMPLETA DE PUNTOS 1 AL 7');
   console.log('====================================================\n');

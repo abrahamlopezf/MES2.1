@@ -19,6 +19,7 @@ const generateBatchSchema = z.object({
   mainAreaId: z.string().min(1, 'Debes seleccionar un área asignada'),
   subAreaId: z.string().optional(),
   amount: z.number().min(1, 'La cantidad debe ser mayor a 0').max(50000, 'Máximo 50,000 etiquetas'),
+  notes: z.string().max(500, 'Las notas del lote no pueden exceder 500 caracteres').optional(),
 });
 
 type GenerateBatchFormValues = z.infer<typeof generateBatchSchema>;
@@ -127,11 +128,13 @@ export function GenerateBatchPage() {
       mainAreaId: defaultArea,
       subAreaId: defaultSubArea,
       amount: 1,
+      notes: '',
     }
   });
 
   const selectedMainAreaId = watch('mainAreaId');
   const selectedSubAreaId = watch('subAreaId');
+  const notesLength = (watch('notes') || '').length;
 
   const availableAreas = useMemo(() => {
     if (isWarehouseQrCoordinator) {
@@ -190,6 +193,7 @@ export function GenerateBatchPage() {
       areaId: data.subAreaId || data.mainAreaId,
       nomenclature_prefix: `${data.mainAreaId}${data.subAreaId ? `-${data.subAreaId}` : ''}`,
       amount: data.amount,
+      notes: data.notes?.trim() || undefined,
       plantId: 'MTY',
       tokenType: 'QR' as any,
       requestedBy: user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : 'admin'
@@ -639,6 +643,25 @@ export function GenerateBatchPage() {
                         placeholder="Ej. 100"
                       />
                       {errors.amount && <span className="text-xs text-destructive ml-1">{errors.amount.message}</span>}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="generate-batch-notes" className="text-sm font-bold text-foreground ml-1">Notas del lote <span className="font-medium text-muted-foreground">(Opcional)</span></label>
+                      <textarea
+                        id="generate-batch-notes"
+                        {...register('notes')}
+                        maxLength={500}
+                        rows={3}
+                        aria-describedby="generate-batch-notes-hint generate-batch-notes-count"
+                        aria-invalid={Boolean(errors.notes)}
+                        className="w-full resize-y rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground shadow-sm outline-none focus:ring-2 focus:ring-primary"
+                        placeholder="Marcador TEST_ONLY, namespace o referencia del lote"
+                      />
+                      <div className="flex justify-between gap-3 px-1 text-xs text-muted-foreground">
+                        <span id="generate-batch-notes-hint">Máximo 500 caracteres.</span>
+                        <span id="generate-batch-notes-count" aria-live="polite">{notesLength}/500</span>
+                      </div>
+                      {errors.notes && <span role="alert" className="text-xs text-destructive ml-1">{errors.notes.message}</span>}
                     </div>
                   </div>
 

@@ -27,10 +27,20 @@ export function IdentityRequestsPage() {
   const areaCode = getUserAreaCode(user);
   const roleCode = roleCodeOf(user);
   const expectedRoleArea = roleAreas[roleCode];
-  const claimArea = String(user?.area?.code || user?.role?.area?.code || '').toUpperCase();
-  const claimAreaId = Number(user?.area?.id || user?.areaId || user?.role?.area?.id || user?.role?.area_id || 0) || null;
-  const expectedAreaId: Record<string, number> = { ALMACEN: 1, EXTRUSION: 2, TELARES: 3, LAMINADO: 4, GLOBO: 5, CORTE: 6 };
-  const roleAreaMatches = Boolean(expectedRoleArea && (claimArea || claimAreaId) && (!claimArea || claimArea === expectedRoleArea) && (!claimAreaId || claimAreaId === expectedAreaId[expectedRoleArea]));
+  const areaCodes = [user?.area?.code, user?.role?.area?.code]
+    .filter((value) => value !== undefined && value !== null && String(value).trim() !== '')
+    .map((value) => String(value).trim().toUpperCase());
+  const rawAreaIds = [user?.area?.id, user?.areaId, user?.role?.area?.id, user?.role?.area_id]
+    .filter((value) => value !== undefined && value !== null && value !== '');
+  const areaIds = rawAreaIds.map(Number);
+  const roleAreaMatches = Boolean(
+    expectedRoleArea
+    && areaCodes.length > 0
+    && areaCodes.every((code) => code === expectedRoleArea)
+    && areaIds.length > 0
+    && areaIds.every((id) => Number.isSafeInteger(id) && id > 0)
+    && new Set(areaIds).size === 1
+  );
   const isWarehouse = roleAreaMatches && warehouseRoles.has(roleCode) && expectedRoleArea === 'ALMACEN';
   const canRequest = roleAreaMatches && expectedRoleArea !== 'ALMACEN' && !globalRoles.includes(roleCode);
   const [quantity, setQuantity] = useState('');

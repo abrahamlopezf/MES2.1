@@ -14,26 +14,25 @@ const path = require('path');
 const crypto = require('crypto');
 const { Client } = require('pg');
 
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { assertLocalDatabaseOnly } = require('../config/dbGuard');
 
 // Definición de las 30 tablas de Master Data y Configuración con sus columnas inmutables protegidas
 const MASTER_DATA_TABLES = [
   { table: 'areas', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active'] },
-  { table: 'subareas', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'area_id', 'code', 'name', 'is_active'] },
+  { table: 'subareas', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'area_id', 'nomenclature', 'name', 'is_active'] },
   { table: 'roles', category: 'CONFIGURATION', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'area_id', 'subarea_id', 'is_active'] },
   { table: 'permissions', category: 'CONFIGURATION', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'module'] },
   { table: 'role_permissions', category: 'CONFIGURATION', orderBy: 'role_id, permission_id', immutableCols: ['role_id', 'permission_id'] },
   { table: 'rankings', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'name', 'nomenclature'] },
-  { table: 'material_units', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'symbol', 'is_active', 'deleted_at'] },
+  { table: 'material_units', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active'] },
   { table: 'material_families', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active', 'deleted_at'] },
   { table: 'material_codes', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active', 'deleted_at'] },
   { table: 'material_types', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active', 'deleted_at'] },
   { table: 'material_brands', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active', 'deleted_at'] },
   { table: 'material_locations', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'area_id', 'is_active', 'deleted_at'] },
-  { table: 'suppliers', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'rfc', 'is_active', 'deleted_at'] },
-  { table: 'tags', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'name', 'slug', 'is_active', 'deleted_at'] },
-  { table: 'materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'internal_code', 'name', 'family_id', 'material_code_id', 'type_id', 'brand_id', 'unit_id', 'default_location_id', 'ranking_id', 'minimum_stock', 'is_active', 'deleted_at'] },
+  { table: 'suppliers', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active', 'deleted_at'] },
+  { table: 'tags', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'name', 'is_active', 'deleted_at'] },
+  { table: 'materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'internal_code', 'name', 'family_id', 'material_code_id', 'type_id', 'brand_id', 'default_location_id', 'ranking_id', 'minimum_stock', 'is_active', 'deleted_at'] },
   { table: 'material_tags', category: 'MASTER_DATA_CLIENT', orderBy: 'material_id, tag_id', immutableCols: ['material_id', 'tag_id'] },
   { table: 'tipos_baja', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'name', 'description'] },
   { table: 'formulas', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'batch_size_kg', 'expected_yield_pieces', 'extruder_assignment_mode', 'allowed_extruders', 'restricted_extruders', 'is_active'] },
@@ -43,13 +42,22 @@ const MASTER_DATA_TABLES = [
   { table: 'extrusoras_formulas', category: 'MASTER_DATA_CLIENT', orderBy: 'extruder_id, formula_id', immutableCols: ['extruder_id', 'formula_id'] },
   { table: 'silos', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'capacity_kg', 'material_id', 'material_tag_id', 'is_extrusion_feed', 'is_active'] },
   { table: 'looms', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'subarea_id', 'creel_capacity_spools', 'supported_pti_types', 'supported_bom_ids', 'is_active'] },
-  { table: 'production_boms', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'product_kind', 'subarea_id', 'fabric_type', 'ounces_yd2', 'width_cm', 'warp_denier', 'weft_denier', 'tape_color', 'default_route', 'is_provisional', 'is_active'] },
+  { table: 'production_boms', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'product_kind', 'subarea_id', 'fabric_type', 'ounces_yd2', 'warp_denier', 'weft_denier', 'tape_color', 'default_route', 'is_provisional', 'is_active'] },
   { table: 'production_bom_items', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'bom_id', 'pti_product_id', 'material_id', 'role', 'ratio_percentage', 'consumption_g_per_m'] },
   { table: 'laminado_specifications', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active'] },
-  { table: 'laminado_specification_materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'laminado_spec_id', 'material_id', 'role'] },
+  { table: 'laminado_specification_materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'laminado_spec_id', 'material_id'] },
   { table: 'globo_specifications', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'code', 'name', 'is_active'] },
-  { table: 'globo_specification_materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'globo_spec_id', 'material_id', 'role'] },
+  { table: 'globo_specification_materials', category: 'MASTER_DATA_CLIENT', orderBy: 'id', immutableCols: ['id', 'globo_spec_id', 'material_id'] },
 ];
+
+const FINGERPRINT_VERSION = 3;
+const HISTORICAL_BASELINE_REFERENCE = Object.freeze({
+  fileSha256: '7dc2cdb1977036295ccfdf6895fa81fa920f42b8af40af040f8eeb3aa993c361',
+  fingerprintVersion: 2,
+  totalMasterRows: 187,
+  masterTablesEvaluated: 30,
+  globalMasterDataSha256: '992ba56e846db405a45a3782e4de07950e8cdd817c76e7053f9ab576b7ef389d',
+});
 
 function sha256(str) {
   return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
@@ -66,7 +74,226 @@ function assertExpectedMasterTables(existingTables, definitions = MASTER_DATA_TA
   }
 }
 
-async function computeMasterDataFingerprint(dbOverride = null, rawEnv = process.env) {
+function assertRequiredFingerprintColumns(definition, actualColumns) {
+  const actual = actualColumns instanceof Set ? actualColumns : new Set(actualColumns || []);
+  const orderedColumns = String(definition.orderBy || '')
+    .split(',')
+    .map((column) => column.trim())
+    .filter(Boolean);
+  const requiredColumns = [...new Set([...(definition.immutableCols || []), ...orderedColumns])];
+  const missingColumns = requiredColumns.filter((column) => !actual.has(column));
+  if (missingColumns.length > 0) {
+    const error = new Error(
+      `Faltan columnas requeridas para la huella de ${definition.table}: ${missingColumns.join(', ')}.`
+    );
+    error.code = 'MASTER_DATA_COLUMNS_MISSING';
+    error.table = definition.table;
+    error.missingColumns = missingColumns;
+    throw error;
+  }
+}
+
+function quoteIdentifier(identifier) {
+  return `"${String(identifier).replace(/"/g, '""')}"`;
+}
+
+function assertHistoricalBaselineMetadata(baseline) {
+  const matches = baseline
+    && baseline.fingerprintVersion === HISTORICAL_BASELINE_REFERENCE.fingerprintVersion
+    && baseline.totalMasterRows === HISTORICAL_BASELINE_REFERENCE.totalMasterRows
+    && baseline.masterTablesEvaluated === HISTORICAL_BASELINE_REFERENCE.masterTablesEvaluated
+    && baseline.globalMasterDataSha256 === HISTORICAL_BASELINE_REFERENCE.globalMasterDataSha256
+    && Array.isArray(baseline.tables)
+    && baseline.tables.length === HISTORICAL_BASELINE_REFERENCE.masterTablesEvaluated;
+  if (!matches) {
+    const error = new Error('El baseline no coincide con la referencia histórica certificada; no se generará candidato.');
+    error.code = 'HISTORICAL_BASELINE_REFERENCE_MISMATCH';
+    throw error;
+  }
+}
+
+async function verifyHistoricalBaselineColumns(client, baseline) {
+  assertHistoricalBaselineMetadata(baseline);
+  if (!baseline || !Array.isArray(baseline.tables)) {
+    const error = new Error('El baseline histórico no contiene una lista de tablas válida.');
+    error.code = 'HISTORICAL_BASELINE_INVALID';
+    throw error;
+  }
+
+  const definitionsByTable = new Map(MASTER_DATA_TABLES.map((definition) => [definition.table, definition]));
+  const baselineByTable = new Map();
+  for (const table of baseline.tables) {
+    if (baselineByTable.has(table.table)) {
+      const error = new Error(`El baseline histórico repite la tabla ${table.table}.`);
+      error.code = 'HISTORICAL_BASELINE_INVALID';
+      throw error;
+    }
+    if (!definitionsByTable.has(table.table)) {
+      const error = new Error(`El baseline histórico incluye una tabla fuera del contrato: ${table.table}.`);
+      error.code = 'HISTORICAL_BASELINE_INVALID';
+      throw error;
+    }
+    baselineByTable.set(table.table, table);
+  }
+
+  const missingBaselineTables = MASTER_DATA_TABLES
+    .map(({ table }) => table)
+    .filter((table) => !baselineByTable.has(table));
+  if (missingBaselineTables.length > 0 || baseline.tables.length !== MASTER_DATA_TABLES.length) {
+    const error = new Error(`El baseline histórico no cubre las 30 tablas: ${missingBaselineTables.join(', ')}.`);
+    error.code = 'HISTORICAL_BASELINE_INVALID';
+    error.missingTables = missingBaselineTables;
+    throw error;
+  }
+
+  const observedTables = [];
+  for (const historicalTable of baseline.tables) {
+    if (!Array.isArray(historicalTable.protectedColumns) || historicalTable.protectedColumns.length === 0) {
+      const error = new Error(`El baseline histórico no registra columnas protegidas para ${historicalTable.table}.`);
+      error.code = 'HISTORICAL_BASELINE_INVALID';
+      error.table = historicalTable.table;
+      throw error;
+    }
+
+    const definition = definitionsByTable.get(historicalTable.table);
+    const columnsResult = await client.query(
+      'SELECT column_name FROM information_schema.columns WHERE table_schema = \'public\' AND table_name = $1 ORDER BY ordinal_position',
+      [historicalTable.table]
+    );
+    const actualColumns = new Set(columnsResult.rows.map((row) => row.column_name));
+    assertRequiredFingerprintColumns(
+      { ...definition, immutableCols: historicalTable.protectedColumns },
+      actualColumns
+    );
+
+    const orderClause = definition.orderBy
+      .split(',')
+      .map((column) => column.trim())
+      .map(quoteIdentifier)
+      .join(', ');
+    const selectedColumns = historicalTable.protectedColumns;
+    const result = await client.query(
+      `SELECT ${selectedColumns.map(quoteIdentifier).join(', ')} FROM ${quoteIdentifier(historicalTable.table)} ORDER BY ${orderClause} ASC`
+    );
+    const canonicalRows = result.rows.map((row) => {
+      const orderedRow = {};
+      for (const column of selectedColumns) {
+        const value = row[column];
+        orderedRow[column] = value instanceof Date ? value.toISOString() : value;
+      }
+      return orderedRow;
+    });
+    observedTables.push({
+      table: historicalTable.table,
+      category: historicalTable.category,
+      exists: true,
+      rowCount: result.rowCount,
+      protectedColumns: selectedColumns,
+      sha256: sha256(JSON.stringify(canonicalRows)),
+    });
+  }
+
+  const observedGlobalSha256 = sha256(JSON.stringify(observedTables.map((table) => ({
+    table: table.table,
+    rowCount: table.rowCount,
+    sha256: table.sha256,
+  }))));
+  const observed = {
+    fingerprintVersion: baseline.fingerprintVersion || 1,
+    totalMasterRows: observedTables.reduce((sum, table) => sum + table.rowCount, 0),
+    globalMasterDataSha256: observedGlobalSha256,
+    tables: observedTables,
+  };
+
+  const comparison = compareFingerprints(baseline, observed);
+  comparison.totalMasterRowsMatch = baseline.totalMasterRows === observed.totalMasterRows;
+  comparison.identical = comparison.identical && comparison.totalMasterRowsMatch;
+  return {
+    comparison,
+    observed,
+  };
+}
+
+function buildCandidateFingerprintReport(baseline, candidate, historicalVerification, baselineFileSha256 = null) {
+  if (!candidate || candidate.fingerprintVersion !== FINGERPRINT_VERSION) {
+    const error = new Error(`Se esperaba un fingerprint candidato versión ${FINGERPRINT_VERSION}.`);
+    error.code = 'FINGERPRINT_CANDIDATE_VERSION_INVALID';
+    throw error;
+  }
+  if (!baseline || !Array.isArray(baseline.tables)) {
+    const error = new Error('El baseline histórico no contiene una lista de tablas válida.');
+    error.code = 'HISTORICAL_BASELINE_INVALID';
+    throw error;
+  }
+
+  const baselineByTable = new Map(baseline.tables.map((table) => [table.table, table]));
+  const contractDifferences = MASTER_DATA_TABLES.flatMap((definition) => {
+    const historicalTable = baselineByTable.get(definition.table);
+    if (!historicalTable || !Array.isArray(historicalTable.protectedColumns)) {
+      const error = new Error(`El baseline histórico no registra el contrato de columnas para ${definition.table}.`);
+      error.code = 'HISTORICAL_BASELINE_INVALID';
+      error.table = definition.table;
+      throw error;
+    }
+
+    const historicalColumns = historicalTable.protectedColumns;
+    const historicalSet = new Set(historicalColumns);
+    const candidateSet = new Set(definition.immutableCols);
+    const addedColumns = definition.immutableCols.filter((column) => !historicalSet.has(column));
+    const removedColumns = historicalColumns.filter((column) => !candidateSet.has(column));
+    const reordered = addedColumns.length === 0
+      && removedColumns.length === 0
+      && historicalColumns.join('\0') !== definition.immutableCols.join('\0');
+    if (addedColumns.length === 0 && removedColumns.length === 0 && !reordered) return [];
+    return [{
+      table: definition.table,
+      historicalProtectedColumns: [...historicalColumns],
+      candidateProtectedColumns: [...definition.immutableCols],
+      addedColumns,
+      removedColumns,
+      reordered,
+    }];
+  });
+
+  const observed = historicalVerification && historicalVerification.observed;
+  const comparison = historicalVerification && historicalVerification.comparison;
+  if (!observed || !comparison) {
+    const error = new Error('Falta la verificación independiente de columnas del baseline histórico.');
+    error.code = 'HISTORICAL_BASELINE_VERIFICATION_REQUIRED';
+    throw error;
+  }
+  const candidateFingerprint = { ...candidate };
+  delete candidateFingerprint.historicalBaselineVerification;
+
+  return {
+    reportFormatVersion: 1,
+    generatedAt: candidate.generatedAt,
+    fingerprintContract: {
+      baselineVersion: baseline.fingerprintVersion || 1,
+      candidateVersion: FINGERPRINT_VERSION,
+      contractDifferences,
+    },
+    candidateFingerprint,
+    historicalBaselineVerification: {
+      baselineFileSha256,
+      matches: comparison.identical,
+      comparison,
+      originalGlobalSha256: baseline.globalMasterDataSha256,
+      observedGlobalSha256: observed.globalMasterDataSha256,
+      originalTotalMasterRows: baseline.totalMasterRows,
+      observedTotalMasterRows: observed.totalMasterRows,
+      tables: observed.tables.map((table) => ({
+        table: table.table,
+        columnsVerified: [...table.protectedColumns],
+        rowCount: table.rowCount,
+        originalSha256: baselineByTable.get(table.table).sha256,
+        observedSha256: table.sha256,
+      })),
+    },
+  };
+}
+
+async function computeMasterDataFingerprint(dbOverride = null, rawEnv = process.env, options = {}) {
   const cfg = assertLocalDatabaseOnly(rawEnv);
   const targetDb = dbOverride || cfg.name;
 
@@ -106,12 +333,12 @@ async function computeMasterDataFingerprint(dbOverride = null, rawEnv = process.
         [def.table]
       );
       const actualCols = new Set(colsRes.rows.map((r) => r.column_name));
-      const selectedCols = def.immutableCols.filter((c) => actualCols.has(c));
+      assertRequiredFingerprintColumns(def, actualCols);
+      const selectedCols = def.immutableCols;
 
       const orderClause = def.orderBy
         .split(',')
         .map((c) => c.trim())
-        .filter((c) => actualCols.has(c))
         .join(', ');
 
       const sql = `SELECT ${selectedCols.map((c) => `"${c}"`).join(', ')} FROM "${def.table}"${
@@ -149,8 +376,8 @@ async function computeMasterDataFingerprint(dbOverride = null, rawEnv = process.
       )
     );
 
-    return {
-      fingerprintVersion: 2,
+    const fingerprint = {
+      fingerprintVersion: FINGERPRINT_VERSION,
       generatedAt: new Date().toISOString(),
       database: targetDb,
       host: cfg.host,
@@ -161,6 +388,13 @@ async function computeMasterDataFingerprint(dbOverride = null, rawEnv = process.
       globalMasterDataSha256: combinedHash,
       tables: tableFingerprints,
     };
+    if (options.historicalBaseline) {
+      fingerprint.historicalBaselineVerification = await verifyHistoricalBaselineColumns(
+        client,
+        options.historicalBaseline
+      );
+    }
+    return fingerprint;
   } finally {
     await client.end();
   }
@@ -204,9 +438,19 @@ function compareFingerprints(baseline, current) {
   };
 }
 
+function assertGeneralFingerprintCliOptions(args) {
+  if ((args || []).includes('--candidate')) {
+    const error = new Error('El CLI general no genera artefactos candidatos; use el verificador QA industrial protegido.');
+    error.code = 'CANDIDATE_OUTPUT_REQUIRES_PROTECTED_VERIFIER';
+    throw error;
+  }
+}
+
 if (require.main === module) {
   (async () => {
     const args = process.argv.slice(2);
+    assertGeneralFingerprintCliOptions(args);
+    require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
     const dbIdx = args.indexOf('--db');
     const targetDb = dbIdx !== -1 ? args[dbIdx + 1] : null;
     const profileIdx = args.indexOf('--profile');
@@ -217,7 +461,6 @@ if (require.main === module) {
       : process.env;
     const saveIdx = args.indexOf('--save');
     const verifyIdx = args.indexOf('--verify');
-
     const fp = await computeMasterDataFingerprint(targetDb, profileEnv);
 
     if (saveIdx !== -1 && args[saveIdx + 1]) {
@@ -257,8 +500,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  FINGERPRINT_VERSION,
+  HISTORICAL_BASELINE_REFERENCE,
   MASTER_DATA_TABLES,
   assertExpectedMasterTables,
+  assertRequiredFingerprintColumns,
   computeMasterDataFingerprint,
   compareFingerprints,
+  buildCandidateFingerprintReport,
+  assertGeneralFingerprintCliOptions,
 };

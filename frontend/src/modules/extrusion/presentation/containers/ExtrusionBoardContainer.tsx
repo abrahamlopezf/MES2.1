@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import axiosClient from '@/api/axiosClient';
@@ -16,7 +16,8 @@ import { ExtruderQueue, Formula, PtiProduct, TransferMixContainerPayload } from 
 import { getClientAllowedExtruders, isClientFormula } from '../../domain/clientFormulaRules';
 import { useExtrusionMixing } from '../../hooks/useExtrusionMixing';
 import { MixContainersPrintModal, MixResultData } from '../../../production/presentation/components/MixContainersPrintModal';
-import { getExtrusionCdmxShift } from '@/utils/date';
+import { extrusionApi } from '../../services/extrusionApi';
+import { getActiveShiftCode } from '../../domain/activeShiftCode';
 
 export const ExtrusionBoardContainer: React.FC = () => {
   const {
@@ -40,6 +41,11 @@ export const ExtrusionBoardContainer: React.FC = () => {
   const { data: machines = [] } = useQuery({
     queryKey: ['extrusion', 'machines'],
     queryFn: async () => (await axiosClient.get('/extrusion/machines')).data?.data || [],
+  });
+  const { refetch: refetchActiveShiftSession } = useQuery({
+    queryKey: ['extrusion', 'active-shift-session'],
+    queryFn: extrusionApi.getCurrentShiftSession,
+    staleTime: 0,
   });
 
   // Integración de Recuperación e Impresión de Etiquetas QR de Contenedores
@@ -71,10 +77,11 @@ export const ExtrusionBoardContainer: React.FC = () => {
   const [activeQueue, setActiveQueue] = useState<ExtruderQueue | null>(null);
   const [scannedPausedQr, setScannedPausedQr] = useState<string | null>(null);
   const [prioritizeFormulaId, setPrioritizeFormulaId] = useState<number | null>(null);
-  const [shiftCode, setShiftCode] = useState(() => getExtrusionCdmxShift().shiftCode);
+  const [shiftCode, setShiftCode] = useState('');
   const [purgePercentage, setPurgePercentage] = useState('');
   const [purgeWeightKg, setPurgeWeightKg] = useState('');
   const [remnantWeightKg, setRemnantWeightKg] = useState('');
+  const [switchNotes, setSwitchNotes] = useState('');
   const [remainingMixDisposition, setRemainingMixDisposition] = useState<'WIP' | 'SCRAP_ESPECIAL' | ''>('');
 
   // State para Modal de Encolar
@@ -116,8 +123,20 @@ export const ExtrusionBoardContainer: React.FC = () => {
     return false;
   };
 
-  const openSwitchModal = (target: ExtruderQueue, active: ExtruderQueue | null, formulaId?: number) => {
-    setShiftCode(getExtrusionCdmxShift().shiftCode);
+  const openSwitchModal = async (target: ExtruderQueue, active: ExtruderQueue | null, formulaId?: number) => {
+    let currentSession: any = null;
+    try {
+      currentSession = (await refetchActiveShiftSession()).data;
+    } catch {
+      toast.error('No se pudo confirmar el turno activo. Actualiza la vista antes de continuar.');
+      return;
+    }
+    const activeCode = getActiveShiftCode(currentSession);
+    if (!activeCode) {
+      toast.error('El backend no confirmó el turno activo. Actualiza la vista antes de continuar.');
+      return;
+    }
+    setShiftCode(activeCode);
     setTargetQueue(target);
     setActiveQueue(active);
     setScannedPausedQr(null);
@@ -125,6 +144,7 @@ export const ExtrusionBoardContainer: React.FC = () => {
     setPurgePercentage('');
     setPurgeWeightKg('');
     setRemnantWeightKg('');
+    setSwitchNotes('');
     setRemainingMixDisposition('');
     setIsSwitchModalOpen(true);
   };
@@ -247,6 +267,7 @@ export const ExtrusionBoardContainer: React.FC = () => {
         ...(activeQueue && activeQueue.id !== targetQueue.id ? { purge_percentage: percentage } : {}),
         ...(activeQueue && activeQueue.id !== targetQueue.id ? { purge_weight_kg: purgeWeight, remnant_weight_kg: measuredRemnant } : {}),
         ...(activeQueue && activeQueue.id !== targetQueue.id && measuredRemnant > 0.001 ? { remaining_mix_disposition: remainingMixDisposition } : {}),
+        ...(switchNotes.trim() ? { notes: switchNotes.trim() } : {}),
         shift_code: shiftCode
       });
 
@@ -354,6 +375,8 @@ export const ExtrusionBoardContainer: React.FC = () => {
       onPurgeWeightKgChange={setPurgeWeightKg}
       remnantWeightKg={remnantWeightKg}
       onRemnantWeightKgChange={setRemnantWeightKg}
+      switchNotes={switchNotes}
+      onSwitchNotesChange={setSwitchNotes}
       remainingMixDisposition={remainingMixDisposition}
       onRemainingMixDispositionChange={setRemainingMixDisposition}
       estimatedTransitionScrapKg={Number(((Number(targetQueue?.preparation?.remaining_quantity_kg || 0) * (Number(purgePercentage) || 0)) / 100).toFixed(3))}

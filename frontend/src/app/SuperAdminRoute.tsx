@@ -14,6 +14,10 @@ const telaresMenuPaths = [
   '/telares/odc',
   '/telares/scrap-control',
 ];
+const consumptionOrderAreaCodes = new Set([
+  'EXTRUSION', 'TELARES', 'LAMINADO', 'GLOBO', 'CORTE', 'CONFECCION',
+  'IMPRENTA', 'PEGADO', 'ENSAMBLADO', 'ETIQUETADO', 'DOBLADO', 'PRENSADO',
+]);
 const hasTelaresMenuAccess = (pathname: string) => telaresMenuPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
 export const SuperAdminRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
@@ -150,11 +154,10 @@ export const WarehouseRoute: React.FC<{ children?: React.ReactNode }> = ({ child
   const { user } = useAuthStore();
   const location = useLocation();
 
-  // Órdenes de Consumo también es el punto de entrada para que Extrusión solicite
-  // materiales al Almacén. Limitar esta excepción a esa pantalla mantiene el resto
-  // del módulo de Almacén protegido por las reglas habituales.
+  // Las áreas de producción pueden consultar y solicitar sus propias ODC. El
+  // backend mantiene el alcance por área y reserva el surtido para Almacén.
   const isConsumptionOrdersPage = location.pathname.replace(/\/+$/, '') === '/warehouse/orders';
-  if (isConsumptionOrdersPage && getUserAreaCode(user) === 'EXTRUSION') {
+  if (isConsumptionOrdersPage && consumptionOrderAreaCodes.has(getUserAreaCode(user))) {
     return children ? <>{children}</> : <Outlet />;
   }
 

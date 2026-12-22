@@ -34,7 +34,7 @@ export const isSupervisorUser = (user: any): boolean => {
       : user?.role?.code || user?.role?.name || ''
   ).toUpperCase();
   const roleName = String(user?.role?.name || '').toUpperCase();
-  return roleCode.startsWith('SUPERVISOR') || roleName.includes('SUPERVISOR');
+  return roleCode.startsWith('SUPERVISOR') || roleCode === 'SUP_ALM' || roleName.includes('SUPERVISOR');
 };
 
 export const isAreaAdminUser = (user: any): boolean => {
@@ -73,6 +73,8 @@ export const canManageCosts = (user: any): boolean => {
 
 export const canManageUsers = (user: any): boolean => {
   if (!user) return false;
+  const roleCode = String(typeof user?.role === 'string' ? user.role : user?.role?.code || '').toUpperCase();
+  if (roleCode === 'SUP_ALM') return true;
   if (isSupervisorUser(user)) return false;
   return isAdminUser(user) || isAreaAdminUser(user);
 };
