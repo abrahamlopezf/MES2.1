@@ -6,6 +6,10 @@ const { fetchQueueOutputSnapshots, persistQueueOutputSnapshot } = require('./ser
 const { getFormulaOutputColorLabel, validateRequestedOutputColor } = require('./services/formulaColorRules');
 const { samePreparedQueueBatch, selectNextQueueForBatch, normalizeColor } = require('./services/queueBatchRules');
 const { splitQuantityEqually } = require('./services/splitQuantityEqually');
+const { getEligibleWipMaterialIds } = require('./services/mixWipEligibility');
+const { resolvePtiIngressMeasurement, assertSingleRackForUnknownStandard, resolvePtiRackWeights } = require('./rules/ptiIngressMeasurements');
+const { getMachinePtiIngressDestination } = require('./services/ptiDestinationRules');
+const { calculateMeasuredRackNetMaterialKg, calculateSpoolNetWeightKg, normalizeRackTransfers, resolvePtiWeightProfile, splitSpoolsByDestination } = require('./rules/ptiWeightProfile');
 const { getExtrusionShiftWindow, getShiftDateForInstant, getShiftCodeForInstant, calculateShiftBalance, allocateVarianceByInput, addOperationalScrapInput, calculatePtiOutputEstimate, hasQualifyingShiftActivity } = require('./services/shiftBalance');
 const { decryptQrData } = require('../../shared/utils/crypto.utils');
 const { canViewCosts } = require('../../shared/security/accessRules');
@@ -19,6 +23,14 @@ const domainError = (message, statusCode = 400, code, details) => Object.assign(
   ...(code ? { code } : {}),
   ...(details ? { details } : {}),
 });
+
+const findLatestOpenExtrusionShiftSession = async ({ include } = {}) => {
+  const { ExtrusionShiftSession } = require('../../database/models');
+  const query = { where: { status: 'ABIERTO' } };
+  if (include) query.include = include;
+  query.order = [['opened_at', 'DESC']];
+  return ExtrusionShiftSession.findOne(query);
+};
 
 const normalizeMixContainerQrCode = (value) => {
   const scannedValue = String(value || '').trim();
@@ -369,9 +381,10 @@ class ExtrusionService {
       const eligibleMaterialIdsByIngredient = new Map();
       if (isOfficialExtrusionFormula) {
         for (const ingredient of formula.ingredients || []) {
-          const materialIds = new Set(isPpFormulaIngredient(ingredient)
-            ? [Number(ingredient.material_id)]
-            : await getActiveEquivalentMaterialIdsByName(ingredient.material, transaction));
+          // PP a granel conserva su control de silo por fórmula, pero los
+          // costales de almacén se consolidan por nombre igual que el resto
+          // de materiales para exigir primero su ODC y consumirlos desde WIP.
+          const materialIds = new Set(await getActiveEquivalentMaterialIdsByName(ingredient.material, transaction));
           materialIds.add(Number(ingredient.material_id));
           if (ingredient.equivalence_tag_id) {
             if (!ingredient.equivalenceTag || !ingredient.equivalenceTag.is_active) {
@@ -501,7 +514,10 @@ class ExtrusionService {
       });
       // El usuario no selecciona silo por tipo de PP: ambos silos alimentan la mezcla.
       const siloAssignments = [];
-      const siloMaterialIds = new Set(ppIngredients.map(item => Number(item.material_id)));
+      const siloMaterialIds = new Set(ppIngredients.flatMap((item) => [
+        ...(eligibleMaterialIdsByIngredient.get(Number(item.id)) || []),
+        Number(item.material_id),
+      ]));
       isSiloMode = ppIngredients.length > 0;
       if ((silo_id || siloAssignments.length) && ppIngredients.length === 0) {
         throw Object.assign(new Error('No se puede seleccionar un silo para una fórmula que no contiene polipropileno.'), { statusCode: 400 });
@@ -676,7 +692,8 @@ class ExtrusionService {
         let totalSiloPpKg = 0;
         for (const { ingredient, requiredKg } of requirements) {
           const materialId = Number(ingredient.material_id);
-          const requestedWipKg = Number(requestedPpWipByMaterial.get(materialId) || 0);
+          const eligibleMaterialIds = [...(eligibleMaterialIdsByIngredient.get(Number(ingredient.id)) || new Set([materialId]))];
+          const requestedWipKg = Number(eligibleMaterialIds.reduce((sum, candidateId) => sum + Number(requestedPpWipByMaterial.get(Number(candidateId)) || 0), 0).toFixed(3));
           const previouslyConsumedSiloKg = Number(priorPpSiloByIngredient.get(Number(ingredient.id)) || 0);
           if (previouslyConsumedSiloKg > requiredKg + 0.05) {
             throw Object.assign(new Error(`La preparación ya consumió ${previouslyConsumedSiloKg.toFixed(2)} kg de PP desde silo, por encima de los ${requiredKg.toFixed(2)} kg de receta.`), { statusCode: 409 });
@@ -687,7 +704,7 @@ class ExtrusionService {
           }
 
           const fifoWipRows = await WipInventory.findAll({
-            where: { material_id: materialId, area_id: effectiveAreaId, amount: { [Op.gt]: 0 } },
+            where: { material_id: { [Op.in]: eligibleMaterialIds }, area_id: effectiveAreaId, amount: { [Op.gt]: 0 } },
             include: [{
               model: QrCode,
               as: 'qr_code',
@@ -711,7 +728,7 @@ class ExtrusionService {
           const freeQrWipKg = Number(fifoWipRows.reduce((sum, row) => (
             sum + Math.max(0, Number(row.amount || 0) - Number(reservedByQr.get(Number(row.qr_code_id)) || 0))
           ), 0).toFixed(3));
-          const previouslyConsumedKg = Number(priorPpWipByMaterial.get(materialId) || 0);
+          const previouslyConsumedKg = Number(eligibleMaterialIds.reduce((sum, candidateId) => sum + Number(priorPpWipByMaterial.get(Number(candidateId)) || 0), 0).toFixed(3));
           const availableWipForThisMix = Number((freeQrWipKg + previouslyConsumedKg).toFixed(3));
           const requiredWipKg = Math.min(remainingPpDemandKg, availableWipForThisMix);
           if (Math.abs(requestedWipKg - requiredWipKg) > 0.05) {
@@ -719,7 +736,7 @@ class ExtrusionService {
           }
 
           const physicalWipKg = Number(await WipInventory.sum('amount', {
-            where: { material_id: materialId, area_id: effectiveAreaId },
+            where: { material_id: { [Op.in]: eligibleMaterialIds }, area_id: effectiveAreaId },
             transaction,
           }) || 0);
           if (physicalWipKg > scannableQrWipKg + previouslyConsumedKg + 0.05) {
@@ -727,7 +744,7 @@ class ExtrusionService {
           }
 
           const floorLots = await Lote.findAll({
-            where: { material_id: materialId, is_active: true, available_amount: { [Op.gt]: 0 } },
+            where: { material_id: { [Op.in]: eligibleMaterialIds }, is_active: true, available_amount: { [Op.gt]: 0 } },
             attributes: ['available_amount', 'presentation_quantity', 'presentation_unit'],
             order: [['created_at', 'ASC'], ['id', 'ASC']],
             raw: true,
@@ -1427,6 +1444,7 @@ class ExtrusionService {
           }],
           order: [['created_at', 'ASC']]
         });
+        const fifoContextByQr = await getWipQrContext(fifoWipList.map((row) => Number(row.qr_code_id)));
         const reservationRows = fifoWipList.length ? await getPausedDraftReservations({ qrIds: fifoWipList.map((row) => Number(row.qr_code_id)), excludePreparationId: preparationId, areaId: extrusionAreaId }) : [];
         const reservedByQr = new Map();
         for (const reservation of reservationRows) {
@@ -1457,7 +1475,10 @@ class ExtrusionService {
             amount: sackQty,
             accumulated_kg: accumulatedKg,
             is_priority: fifoQrs.length === 0,
-            covers_remaining: accumulatedKg >= reqQty
+            covers_remaining: accumulatedKg >= reqQty,
+            source_type: fifoContextByQr.get(Number(itemWip.qr_code_id))?.order ? 'ODC' : 'WIP',
+            source_order_number: fifoContextByQr.get(Number(itemWip.qr_code_id))?.order?.number || null,
+            entered_wip_at: fifoContextByQr.get(Number(itemWip.qr_code_id))?.receipt?.at || itemWip.created_at
           });
         }
 
@@ -1548,6 +1569,7 @@ class ExtrusionService {
         }],
         order: [['created_at', 'ASC']]
       });
+      const fifoContextByQr = await getWipQrContext(fifoWipList.map((row) => Number(row.qr_code_id)));
 
       const fifoQrs = [];
       const reservedByQr = new Map();
@@ -1571,10 +1593,14 @@ class ExtrusionService {
         }
         fifoQrs.push({
           qr_code: itemWip.qr_code?.qr_code,
+          material_id: Number(itemWip.material_id),
           amount: sackQty,
           accumulated_kg: accumulatedKg,
           is_priority: fifoQrs.length === 0,
-          covers_remaining: accumulatedKg >= reqQty
+          covers_remaining: accumulatedKg >= reqQty,
+          source_type: fifoContextByQr.get(Number(itemWip.qr_code_id))?.order ? 'ODC' : 'WIP',
+          source_order_number: fifoContextByQr.get(Number(itemWip.qr_code_id))?.order?.number || null,
+          entered_wip_at: fifoContextByQr.get(Number(itemWip.qr_code_id))?.receipt?.at || itemWip.created_at
         });
       }
 
@@ -1760,8 +1786,8 @@ class ExtrusionService {
 
       const eligibleMaterialIdsByIngredient = new Map();
       for (const ingredient of formula.ingredients || []) {
-        const eligibleIds = new Set(await getActiveEquivalentMaterialIdsByName(ingredient.material, transaction));
-        eligibleIds.add(Number(ingredient.material_id));
+        const equivalentMaterialIds = await getActiveEquivalentMaterialIdsByName(ingredient.material, transaction);
+        const eligibleIds = getEligibleWipMaterialIds({ ingredient, equivalentMaterialIds });
         if (ingredient.equivalence_tag_id) {
           if (!ingredient.equivalenceTag?.is_active || !isFormulaEquivalenceTag(ingredient.equivalenceTag)) {
             throw Object.assign(new Error(`La equivalencia del ingrediente ${ingredient.material?.name || ingredient.id} no está activa o no es válida.`), { statusCode: 409 });
@@ -1794,7 +1820,7 @@ class ExtrusionService {
         const wip = await WipInventory.findOne({ where: { qr_code_id: qr.id, area_id: effectiveAreaId }, include: [{ model: Lote, as: 'lote', attributes: ['id', 'folio', 'unit_cost'] }], transaction, lock: { level: transaction.LOCK.UPDATE, of: WipInventory } });
         if (!wip) throw Object.assign(new Error(`El QR ${qrCode} ya no está en el WIP de Extrusión.`), { statusCode: 409 });
         const ingredient = (formula.ingredients || []).find((item) => eligibleMaterialIdsByIngredient.get(Number(item.id))?.has(Number(wip.material_id)));
-        if (!ingredient || isPpFormulaIngredient(ingredient)) throw Object.assign(new Error(`El QR ${qrCode} no corresponde a un aditivo WIP permitido de esta fórmula.`), { statusCode: 400 });
+        if (!ingredient) throw Object.assign(new Error(`El QR ${qrCode} no corresponde a un material WIP permitido de esta fórmula.`), { statusCode: 400 });
         const desiredForIngredient = normalizedInputs.reduce((sum, row) => {
           const rowIngredient = (formula.ingredients || []).find((candidate) => eligibleMaterialIdsByIngredient.get(Number(candidate.id))?.has(Number(row.material_id)));
           return sum + (Number(rowIngredient?.id) === Number(ingredient.id) ? Number(row.quantity) : 0);
@@ -2002,6 +2028,10 @@ class ExtrusionService {
     // We should ideally join with Area and ProcessFormula to return names
     const preparations = await ProcessPreparation.findAll({
       where: { status },
+      // This endpoint powers the dashboard ticket count and the hidden ticket
+      // list. Project only its public fields so the least-privilege runtime
+      // does not need broad SELECT on process_preparations.
+      attributes: ['id', 'folio', 'formula_id', 'to_area_id', 'total_quantity', 'status', 'notes', 'prepared_at', 'createdAt'],
       order: [['created_at', 'ASC']]
     });
 
@@ -2010,11 +2040,11 @@ class ExtrusionService {
     
     const detailed = [];
     for (const prep of preparations) {
-      let form = await Formula.findByPk(prep.formula_id);
+      let form = await Formula.findByPk(prep.formula_id, { attributes: ['id', 'name'] });
       if (!form) {
-        form = await ProcessFormula.findByPk(prep.formula_id);
+        form = await ProcessFormula.findByPk(prep.formula_id, { attributes: ['id', 'name'] });
       }
-      const area = await Area.findByPk(prep.to_area_id);
+      const area = await Area.findByPk(prep.to_area_id, { attributes: ['id', 'name'] });
       
       detailed.push({
         ...prep.toJSON(),
@@ -2073,15 +2103,16 @@ class ExtrusionService {
 
     const preparations = await ProcessPreparation.findAll({
       where,
+      attributes: ['id', 'folio', 'formula_id', 'to_area_id', 'destination_qr_code_id', 'total_quantity', 'status', 'notes', 'metadata', 'prepared_at', 'createdAt'],
       order: [['prepared_at', sortOrder], ['id', sortOrder]],
       limit: Math.min(500, Math.max(1, limit))
     });
 
     const result = [];
     for (const prep of preparations) {
-      let formula = await Formula.findByPk(prep.formula_id);
+      let formula = await Formula.findByPk(prep.formula_id, { attributes: ['id', 'name', 'code'] });
       if (!formula) {
-        formula = await ProcessFormula.findByPk(prep.formula_id);
+        formula = await ProcessFormula.findByPk(prep.formula_id, { attributes: ['id', 'name', 'code'] });
       }
 
       const area = prep.to_area_id ? await Area.findByPk(prep.to_area_id) : null;
@@ -2090,7 +2121,8 @@ class ExtrusionService {
       const isPausedDraft = prep.status === 'BORRADOR_PAUSADO' && prep.metadata?.kind === 'EXTRUSION_MIX_DRAFT';
       const traceableItems = isPausedDraft ? [] : await TraceableItem.findAll({
         where: { item_type: 'PREPARED_MIX', reference_folio: prep.folio },
-        include: [{ model: QrCode, as: 'qr_code' }],
+        attributes: ['id', 'qr_code_id', 'item_type', 'reference_folio', 'quantity_initial', 'metadata'],
+        include: [{ model: QrCode, as: 'qr_code', attributes: ['qr_code'] }],
         order: [['id', 'ASC']]
       });
 
@@ -2164,27 +2196,30 @@ class ExtrusionService {
     }
 
     // 1. Buscar si coincide con el QR directo de un TraceableItem
-    let qr = await QrCode.findOne({ where: { qr_code: clean } });
+    let qr = await QrCode.findOne({ where: { qr_code: clean }, attributes: ['id', 'qr_code'] });
     let traceable = null;
     if (qr) {
       traceable = await TraceableItem.findOne({
-        where: { qr_code_id: qr.id, item_type: 'PREPARED_MIX' }
+        where: { qr_code_id: qr.id, item_type: 'PREPARED_MIX' },
+        attributes: ['id', 'qr_code_id', 'item_type', 'reference_folio', 'quantity_initial', 'quantity_current', 'metadata'],
       });
     }
 
     let folio = traceable?.reference_folio || clean;
 
     // 2. Buscar ProcessPreparation por Folio
-    let prep = await ProcessPreparation.findOne({ where: { folio } });
+    const preparationAttributes = ['id', 'folio', 'formula_id', 'to_area_id', 'destination_qr_code_id', 'total_quantity', 'remaining_quantity_kg', 'status', 'notes', 'metadata', 'prepared_at', 'createdAt'];
+    let prep = await ProcessPreparation.findOne({ where: { folio }, attributes: preparationAttributes });
     if (!prep && traceable?.metadata?.preparation_id) {
-      prep = await ProcessPreparation.findByPk(traceable.metadata.preparation_id);
+      prep = await ProcessPreparation.findByPk(traceable.metadata.preparation_id, { attributes: preparationAttributes });
     }
 
     // 3. Si no existe prep, buscar si existe en ExtruderQueue
     if (!prep && !traceable) {
       const queueItem = await ExtruderQueue.findOne({
         where: { consumption_order_qr_id: clean },
-        include: [{ model: Formula, as: 'formula' }]
+        attributes: ['id', 'consumption_order_qr_id', 'extruder_id', 'formula_id', 'status'],
+        include: [{ model: Formula, as: 'formula', attributes: ['id', 'name', 'code'] }]
       });
 
       if (queueItem) {
@@ -2212,14 +2247,15 @@ class ExtrusionService {
     const targetFolio = prep ? prep.folio : folio;
     let formula = null;
     if (prep) {
-      formula = await Formula.findByPk(prep.formula_id);
-      if (!formula) formula = await ProcessFormula.findByPk(prep.formula_id);
+      formula = await Formula.findByPk(prep.formula_id, { attributes: ['id', 'name', 'code'] });
+      if (!formula) formula = await ProcessFormula.findByPk(prep.formula_id, { attributes: ['id', 'name', 'code'] });
     }
 
     // 4. Obtener todos los contenedores pertenecientes a la mezcla
     const allContainers = await TraceableItem.findAll({
       where: { item_type: 'PREPARED_MIX', reference_folio: targetFolio },
-      include: [{ model: QrCode, as: 'qr_code' }],
+      attributes: ['id', 'qr_code_id', 'item_type', 'reference_folio', 'quantity_initial', 'metadata'],
+      include: [{ model: QrCode, as: 'qr_code', attributes: ['qr_code'] }],
       order: [['id', 'ASC']]
     });
 
@@ -3073,13 +3109,11 @@ class ExtrusionService {
         error.statusCode = 400;
         throw error;
       }
-      const catalogUnitWeight = Number(ptiProduct.unit_weight_kg || 0);
-      if (!Number.isFinite(catalogUnitWeight) || catalogUnitWeight <= 0) {
-        throw Object.assign(new Error(`El PTI ${ptiProduct.code} no tiene peso estándar configurado. Actualiza el Catálogo de PTI antes de registrar producción.`), { statusCode: 409, code: 'PTI_STANDARD_WEIGHT_REQUIRED' });
-      }
-      // El catálogo del PTI es la fuente estándar del peso; no se calibra ni
-      // se reemplaza con el dato de un rack o con una captura de este ingreso.
-      rackUnitWeight = catalogUnitWeight;
+      const netCatalogWeight = Number(ptiProduct.net_unit_weight_kg);
+      const catalogUnitWeight = Number.isFinite(netCatalogWeight) && netCatalogWeight > 0 ? netCatalogWeight : null;
+      // El catálogo sigue siendo la única fuente del estándar. Si falta, el
+      // ingreso requiere pesaje real y conteo físico; no deriva uno del otro.
+      rackUnitWeight = catalogUnitWeight || 0;
       const linkedFormulaId = Number(ptiProduct.formula_id || 0);
       if (!queueItem.output_pti_product_id) {
         const linkedOutputProducts = await PtiProduct.findAll({
@@ -3104,6 +3138,13 @@ class ExtrusionService {
         extruderNumber: effectiveExtruderNumber,
         telaresSubareaCode: extruderMachine?.telares_subarea_code,
       });
+      const ingressMeasurement = resolvePtiIngressMeasurement({
+        quantity: pieces,
+        scaleWeightKg: scaleWeight,
+        standardUnitWeightKg: catalogUnitWeight,
+      });
+      pieces = ingressMeasurement.pieces;
+      rackUnitWeight = ingressMeasurement.standardUnitWeightKg || 0;
       const racksWithRegisteredQr = async (rackCandidates) => {
         if (!rackCandidates.length) return [];
         const qrCodes = [...new Set(rackCandidates.map((candidate) => String(candidate.qr_code || '').trim()).filter(Boolean))];
@@ -3144,7 +3185,7 @@ class ExtrusionService {
           const virginQr = virginRackQrByCode.get(qrCode);
           const code = `RACK-EXT-${String(virginQr?.serial || '').slice(-12)}`.toUpperCase();
           const claim = await claimVirginRackQr(qrCode, code);
-          rack = await PtiRack.create({ rack_code: code, qr_code: qrCode, max_capacity: newRackCapacity, current_quantity: 0, unit_price: Number(unit_price) || Number(ptiProduct.unit_price) || 0, unit_weight_kg: Number(ptiProduct.unit_weight_kg) || null, location_name: 'Piso Extrusión', status: 'VACIO' }, { transaction: t });
+          rack = await PtiRack.create({ rack_code: code, qr_code: qrCode, max_capacity: newRackCapacity, current_quantity: 0, unit_price: Number(unit_price) || Number(ptiProduct.unit_price) || 0, unit_weight_kg: catalogUnitWeight, location_name: 'Piso Extrusión', status: 'VACIO' }, { transaction: t });
           await recordRackQrClaim(claim, rack, qrCode);
           autoCreatedRacks.push(rack);
         }
@@ -3157,15 +3198,6 @@ class ExtrusionService {
         : linkedFormulaId !== Number(queueItem.formula_id)) {
         throw Object.assign(new Error(`El PTI ${ptiProduct.code} (${ptiProduct.color || 'color no definido'}) no está enlazado a la fórmula ${queueItem.formula?.name || queueItem.formula_id}. Selecciona un PTI compatible en el catálogo.`), { statusCode: 409 });
       }
-      rackUnitWeight = catalogUnitWeight;
-      if ((!pieces || pieces <= 0) && scaleWeight > 0 && rackUnitWeight > 0) pieces = Math.round(scaleWeight / rackUnitWeight);
-      if (!pieces || pieces <= 0 || !Number.isInteger(pieces)) {
-        throw Object.assign(new Error('Indica la cantidad entera de bobinas; el documento del cliente no incluye su peso unitario.'), { statusCode: 400 });
-      }
-      if (rackUnitWeight <= 0) {
-        throw Object.assign(new Error('El PTI requiere un peso estándar válido en su catálogo para registrar la producción.'), { statusCode: 409, code: 'PTI_STANDARD_WEIGHT_REQUIRED' });
-      }
-
       // 2. Validar el producto y destino del rack elegido. Si no alcanza su
       // capacidad, el sobrante se distribuirá en racks compatibles.
       if (currentQty > 0) {
@@ -3201,6 +3233,9 @@ class ExtrusionService {
         remainingPieces -= allocatedPieces;
       };
 
+      if (ingressMeasurement.standardUnitWeightKg == null && pieces > Math.max(0, maxCap - currentQty)) {
+        assertSingleRackForUnknownStandard(null, 0);
+      }
       allocateRackCapacity(rack);
       const compatibleRackCandidates = await PtiRack.findAll({
         where: {
@@ -3221,6 +3256,7 @@ class ExtrusionService {
       });
       const compatibleRacks = await racksWithRegisteredQr(compatibleRackCandidates);
       for (const compatibleRack of compatibleRacks) allocateRackCapacity(compatibleRack);
+      assertSingleRackForUnknownStandard(ingressMeasurement.standardUnitWeightKg, rackAllocations.length);
 
       const autoCapacity = maxCap > 0 ? maxCap : 100;
       const requiredNewRackCount = Math.ceil(remainingPieces / autoCapacity);
@@ -3275,8 +3311,8 @@ class ExtrusionService {
         throw error;
       }
 
-      const netWeightKg = scaleWeight > 0 ? scaleWeight : Number((pieces * rackUnitWeight).toFixed(3));
-      const weightSource = scaleWeight > 0 ? 'BASCULA' : 'ESTIMADO';
+      const netWeightKg = ingressMeasurement.netWeightKg;
+      const weightSource = ingressMeasurement.weightSource;
       const scrapKg = Math.max(0, Number(scrap_weight_kg) || Number(estimated_scrap_weight_kg) || 0);
       const consumedMixtureKg = netWeightKg + scrapKg;
       const containerTraceable = await this.getPreparedMixTraceableItem(mixture_qr, t, true);
@@ -3364,7 +3400,7 @@ class ExtrusionService {
         if (mixtureBalanceCursorKg != null) mixtureBalanceCursorKg = entryBalanceAfterKg;
 
         const rackCurrentQty = Number(allocationRack.current_quantity || 0);
-        const rackPreviousUnitWeight = Number(allocationRack.unit_weight_kg || 0);
+        const rackPreviousUnitWeight = ingressMeasurement.standardUnitWeightKg == null ? 0 : Number(allocationRack.unit_weight_kg || 0);
         if (rackCurrentQty > 0 && Number(allocationRack.current_pti_product_id) !== Number(ptiProduct.id)) {
           throw Object.assign(new Error(`El Rack ${allocationRack.rack_code} dejó de ser compatible con ${ptiProduct.code}. No se registró la producción.`), { statusCode: 409 });
         }
@@ -3380,7 +3416,7 @@ class ExtrusionService {
         allocationRack.destination_route = resolvedDestinationRoute;
         allocationRack.custody_shift_session_id = Number(shift_session_id);
         allocationRack.current_quantity = rackCurrentQty + allocation.pieces;
-        if (rackCurrentQty <= 0 || !allocationRack.unit_weight_kg) allocationRack.unit_weight_kg = rackUnitWeight;
+        allocationRack.unit_weight_kg = ingressMeasurement.standardUnitWeightKg;
 
         const productionEntry = await ExtrusionProductionEntry.create({
           process_preparation_id: preparation?.id || null,
@@ -3431,7 +3467,7 @@ class ExtrusionService {
             status: 'DISPONIBLE',
             reference_folio: preparation?.folio || mixture_qr,
             created_by: userId || null,
-            metadata: { rack_code: allocationRack.rack_code, pti_product_id: ptiProduct.id, pti_code: ptiProduct.code, color: ptiProduct.color || null, destination_route: resolvedDestinationRoute },
+            metadata: { rack_code: allocationRack.rack_code, pti_product_id: ptiProduct.id, pti_code: ptiProduct.code, color: ptiProduct.color || null, destination_route: resolvedDestinationRoute, piece_count_source: ingressMeasurement.pieceCountSource },
           }, { transaction: t });
         } else {
           updatedRackTraceable.quantity_initial = Number((Number(updatedRackTraceable.quantity_initial) + allocationNetWeightKg).toFixed(3));
@@ -3447,6 +3483,7 @@ class ExtrusionService {
             pti_code: ptiProduct.code,
             color: ptiProduct.color || null,
             destination_route: resolvedDestinationRoute,
+            piece_count_source: ingressMeasurement.pieceCountSource,
             last_production_entry_id: productionEntry.id,
           };
           await updatedRackTraceable.save({ transaction: t });
@@ -3564,9 +3601,18 @@ class ExtrusionService {
       const createdRackResults = autoCreatedRacks
         .map((createdRack) => rackResults.find((item) => Number(item.id) === Number(createdRack.id)))
         .filter(Boolean);
+      const scaleSummary = scaleWeight > 0
+        ? ingressMeasurement.standardUnitWeightKg == null
+          ? ' (Báscula: ' + scaleWeight + ' kg medidos; conteo físico: ' + pieces + '; sin conversión estimada).'
+          : ' (Báscula: ' + scaleWeight + ' kg @ ' + rackUnitWeight + ' kg/pza).'
+        : '';
 
       return {
-        message: `Ingreso registrado: ${pieces} piezas distribuidas entre ${rackAllocationSummary}.${createdRackResults.length ? ` Se generaron ${createdRackResults.length} rack(s) y sus QR.` : ''}${scaleWeight ? ` (Báscula: ${scaleWeight} kg @ ${rackUnitWeight} kg/pza).` : ''}${scrapKg > 0 ? ` Merma: ${scrapKg} kg.` : ''}${siloDeductionResult ? ` Silo ${siloDeductionResult.silo_code}: -${siloDeductionResult.deducted_kg} kg.` : ''}`,
+        message: 'Ingreso registrado: ' + pieces + ' piezas distribuidas entre ' + rackAllocationSummary + '.'
+          + (createdRackResults.length ? ' Se generaron ' + createdRackResults.length + ' rack(s) y sus QR.' : '')
+          + scaleSummary
+          + (scrapKg > 0 ? ' Merma: ' + scrapKg + ' kg.' : '')
+          + (siloDeductionResult ? ' Silo ' + siloDeductionResult.silo_code + ': -' + siloDeductionResult.deducted_kg + ' kg.' : ''),
         rack: rackResults[0],
         racks: rackResults,
         created_racks: createdRackResults,
@@ -3585,8 +3631,13 @@ class ExtrusionService {
   /**
    * Obtiene las colas de las extrusoras dinámicamente desde el catálogo de extruders.
    */
-  async getExtruderQueues() {
+  async getExtruderQueues({ actor, activeShiftSession } = {}) {
     const { Extruder, Silo, ExtruderQueue, Formula, FormulaIngredient, Material, ProcessPreparation, QrCode, TraceableItem, PtiProduct } = require('../../database/models');
+    const models = require('../../database/models');
+    const {
+      evaluateQueueSwitchCapability,
+      evaluateQueueTransferCapability,
+    } = require('./rules/queueSwitchCapability');
 
     const queues = await ExtruderQueue.findAll({
       include: [
@@ -3633,7 +3684,84 @@ class ExtrusionService {
     const traceables = qrRows.length ? await TraceableItem.findAll({ where: { qr_code_id: qrRows.map((qr) => qr.id), item_type: 'PREPARED_MIX' }, attributes: ['qr_code_id', 'quantity_initial', 'quantity_current'] }) : [];
     const traceableByQr = new Map(traceables.map((item) => [Number(item.qr_code_id), item]));
     const qrIdByCode = new Map(qrRows.map((qr) => [qr.qr_code, Number(qr.id)]));
-    const queueView = (queue) => {
+    const queueCapabilities = async (queue, machine, activeQueue, balanceKg) => {
+      const sameBatchAsActive = Boolean(activeQueue && samePreparedQueueBatch(queue, activeQueue));
+      const base = {
+        actor,
+        shiftSession: activeShiftSession,
+        shiftExpired: activeShiftSession?.is_expired,
+        queue,
+        machineActive: machine?.is_active === true,
+        samePreparedBatchAsActive: sameBatchAsActive,
+      };
+      const nonFormulaGate = evaluateQueueSwitchCapability({ ...base, formulaCompatible: true });
+      let switchCapability = nonFormulaGate;
+      if (nonFormulaGate.actionContract.verified) {
+        let formulaCompatible = false;
+        try {
+          if (queue.formula) {
+            await assertFormulaAllowedOnExtruder(queue.formula, Number(machine.id), models, null, { existingQueueId: queue.id });
+            formulaCompatible = true;
+          }
+        } catch {
+          // The action is omitted unless the same compatibility check used by
+          // switchQueuePriority succeeds for this exact queue and machine.
+        }
+        switchCapability = evaluateQueueSwitchCapability({ ...base, formulaCompatible });
+      }
+
+      const transferBase = {
+        actor,
+        shiftSession: activeShiftSession,
+        shiftExpired: activeShiftSession?.is_expired,
+        queue,
+        machineActive: machine?.is_active === true && machine?.status === 'ACTIVE',
+        positiveBalance: Number.isFinite(Number(balanceKg)) && Number(balanceKg) > 0.001,
+      };
+      const transferPrerequisites = evaluateQueueTransferCapability({
+        ...transferBase,
+        queueUnloaded: true,
+        eligibleDestination: true,
+      });
+      let transferCapability = transferPrerequisites;
+      if (transferPrerequisites.actionContract.verified) {
+        const outputCount = await models.ExtrusionProductionEntry.count({
+          where: { queue_id: Number(queue.id), voided_at: null },
+        });
+        const priorLoadEvent = await TraceabilityEvent.findOne({
+          where: {
+            entity_type: 'ExtruderQueue',
+            entity_id: String(queue.id),
+            event_type: 'MEZCLA_CARGADA_EXTRUSORA',
+          },
+          attributes: ['id'],
+        });
+        const queueUnloaded = outputCount === 0 && !priorLoadEvent;
+        let eligibleDestination = false;
+        if (queueUnloaded && queue.formula) {
+          for (const destination of extruders) {
+            if (Number(destination.id) === Number(machine.id) || destination.is_active !== true || destination.status !== 'ACTIVE') continue;
+            try {
+              await assertFormulaAllowedOnExtruder(queue.formula, Number(destination.id), models);
+              eligibleDestination = true;
+              break;
+            } catch {
+              // The action is available only if at least one live destination
+              // passes the same formula/machine contract as the POST service.
+            }
+          }
+        }
+        transferCapability = evaluateQueueTransferCapability({
+          ...transferBase,
+          queueUnloaded,
+          eligibleDestination,
+        });
+      }
+
+      return { switchCapability, transferCapability };
+    };
+
+    const queueView = async (queue, machine, activeQueue) => {
       const item = queue.toJSON();
       const outputSnapshot = queueOutputSnapshots.get(Number(queue.id));
       if (outputSnapshot) {
@@ -3651,10 +3779,19 @@ class ExtrusionService {
         transferred_at: transfer.createdAt,
         transferred_by: Number(transfer.performed_by),
       } : null;
+      const { switchCapability, transferCapability } = await queueCapabilities(
+        queue,
+        machine,
+        activeQueue,
+        item.container_remaining_quantity_kg,
+      );
+      item.allowed_actions = [...switchCapability.allowed_actions, ...transferCapability.allowed_actions];
+      item.actionContract = switchCapability.actionContract;
+      item.transferActionContract = transferCapability.actionContract;
       return item;
     };
 
-    return extruders.map(ext => {
+    return Promise.all(extruders.map(async ext => {
       const machineQueues = queues.filter(q => q.extruder_id === ext.id);
       const active = machineQueues.find(q => q.status === 'ACTIVA') || null;
       const paused = machineQueues.filter(q => q.status === 'PAUSADA');
@@ -3684,6 +3821,12 @@ class ExtrusionService {
       }, 0);
       const batchCount = new Set(sameFormulaBatches.map((queue) => queue.process_preparation_id || `queue-${queue.id}`)).size;
 
+      const [activeView, pausedViews, waitingViews] = await Promise.all([
+        active ? queueView(active, ext, active) : null,
+        Promise.all(paused.map((queue) => queueView(queue, ext, active))),
+        Promise.all(waiting.map((queue) => queueView(queue, ext, active))),
+      ]);
+
       return {
         machine: {
           id: ext.id,
@@ -3692,8 +3835,9 @@ class ExtrusionService {
           type: ext.type,
           status: ext.status,
           is_dynamic_member: Boolean(ext.is_dynamic_member),
+          pti_ingress_destination: getMachinePtiIngressDestination(ext),
         },
-        active: active ? queueView(active) : null,
+        active: activeView,
         active_formula_group: active ? {
           formula_id: active.formula_id,
           output_pti_product_id: active.output_pti_product_id || active.formula?.ptiProducts?.[0]?.id || null,
@@ -3703,14 +3847,14 @@ class ExtrusionService {
           quantity_kg: Number(groupedQuantityKg.toFixed(3)),
           mixture_qrs: sameFormulaBatches.map((queue) => queue.consumption_order_qr_id),
         } : null,
-        paused: paused.map(queueView),
-        waiting: waiting.map(queueView),
+        paused: pausedViews,
+        waiting: waitingViews,
         // Historical/completed rows are kept in this table, but they are not
         // assigned to the machine's operational queue and must not inflate the
         // count shown in the production board.
         total_in_queue: (active ? 1 : 0) + paused.length + waiting.length
       };
-    });
+    }));
   }
 
   async transferQueuedMixContainer({ queue_id, from_extruder_id, to_extruder_id, scanned_mixture_qr, notes, shift_session_id, userId }) {
@@ -3981,8 +4125,102 @@ class ExtrusionService {
   }
 
   /**
-   * Puntos 6 y 7: Actualiza precio unitario y peso unitario de un Rack PTI.
+   * Registra el peso bruto medido del rack y su tara; el perfil PTI determina
+   * el neto estimado y la operación conserva las mediciones como evidencia.
    */
+  async weighPtiRack(rackId, { gross_weight_kg, rack_tare_weight_kg, userId }) {
+    const { PtiRack, PtiProduct, AuditLog } = require('../../database/models');
+    return sequelize.transaction(async (transaction) => {
+      const rack = await PtiRack.findByPk(Number(rackId), {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!rack) throw Object.assign(new Error('Rack no encontrado.'), { statusCode: 404 });
+      if (Number(rack.current_quantity || 0) <= 0 || !rack.current_pti_product_id) {
+        throw domainError('El rack debe contener carretes de un PTI antes de pesarse.', 409, 'PTI_RACK_NOT_READY_TO_WEIGH');
+      }
+
+      const pti = await PtiProduct.findByPk(rack.current_pti_product_id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!pti) throw domainError('El PTI asignado al rack ya no existe.', 409, 'PTI_RACK_PRODUCT_MISSING');
+      const profile = resolvePtiWeightProfile({
+        unitWeightKg: pti.unit_weight_kg,
+        emptySpoolWeightKg: pti.empty_spool_weight_kg,
+        unitWeightIncludesSpoolTare: pti.unit_weight_includes_spool_tare,
+      });
+      const gross = Number(gross_weight_kg);
+      const rackTare = Number(rack_tare_weight_kg);
+      const quantity = Number(rack.current_quantity);
+      if (!Number.isFinite(gross) || gross <= 0 || !Number.isFinite(rackTare) || rackTare < 0) {
+        throw domainError('Captura un peso bruto medido y una tara de rack válidos.', 400, 'PTI_RACK_WEIGHING_INVALID');
+      }
+      const materialNet = calculateMeasuredRackNetMaterialKg({
+        grossWeightKg: gross,
+        rackTareWeightKg: rackTare,
+        spools: quantity,
+        emptySpoolWeightKg: profile.emptySpoolWeightKg,
+      });
+      const expectedNet = profile.configured
+        ? calculateSpoolNetWeightKg({ spools: quantity, profile })
+        : null;
+      const before = {
+        tare_weight_kg: rack.tare_weight_kg,
+        weighed_gross_weight_kg: rack.weighed_gross_weight_kg,
+        weighed_material_net_weight_kg: rack.weighed_material_net_weight_kg,
+        weighed_quantity_spools: rack.weighed_quantity_spools,
+        weighed_at: rack.weighed_at,
+      };
+      const weighedAt = new Date();
+      await rack.update({
+        tare_weight_kg: rackTare,
+        weighed_gross_weight_kg: gross,
+        weighed_material_net_weight_kg: materialNet,
+        weighed_quantity_spools: quantity,
+        weighed_at: weighedAt,
+        weighed_by: userId || null,
+      }, { transaction });
+      await AuditLog.create({
+        user_id: userId || null,
+        action: 'WEIGH',
+        entity_type: 'PtiRack',
+        entity_id: String(rack.id),
+        module: 'EXTRUSION',
+        description: `Pesaje registrado para rack ${rack.rack_code}.`,
+        before_data: before,
+        after_data: {
+          tare_weight_kg: rackTare,
+          weighed_gross_weight_kg: gross,
+          weighed_material_net_weight_kg: materialNet,
+          weighed_quantity_spools: quantity,
+          weighed_at: weighedAt,
+        },
+        metadata: {
+          pti_product_id: pti.id,
+          catalog_unit_weight_kg: profile.averageUnitWeightKg,
+          unit_weight_includes_spool_tare: profile.unitWeightIncludesSpoolTare,
+          empty_spool_weight_kg: profile.emptySpoolWeightKg,
+          standard_net_weight_kg: expectedNet,
+          measured_variance_kg: expectedNet == null ? null : Number((materialNet - expectedNet).toFixed(3)),
+        },
+      }, { transaction });
+      return {
+        rack_id: rack.id,
+        rack_code: rack.rack_code,
+        quantity_spools: quantity,
+        gross_weight_kg: gross,
+        rack_tare_weight_kg: rackTare,
+        material_net_weight_kg: materialNet,
+        weight_source: 'BASCULA',
+        standard_net_weight_kg: expectedNet,
+        measured_variance_kg: expectedNet == null ? null : Number((materialNet - expectedNet).toFixed(3)),
+        weighed_at: weighedAt,
+        weighed_by: userId || null,
+      };
+    });
+  }
+
   async updatePtiRackPrice(rackId, { unit_price, unit_weight_kg }) {
     const { PtiRack, Material } = require('../../database/models');
     const rack = await PtiRack.findByPk(rackId, {
@@ -4020,7 +4258,7 @@ class ExtrusionService {
       order: [['rack_code', 'ASC']]
     });
 
-    return racks.map(r => {
+    return racks.map((r) => {
       const plain = r.toJSON();
       const custodyShiftId = plain.custody_shift_session_id == null ? null : Number(plain.custody_shift_session_id);
       plain.custody_shift_session_id = custodyShiftId;
@@ -4029,22 +4267,48 @@ class ExtrusionService {
       const qty = Number(plain.current_quantity || 0);
       const price = Number(plain.unit_price || plain.currentPtiProduct?.unit_price || 0);
       plain.unit_price = price;
-      const unitWeight = Number(plain.unit_weight_kg || plain.currentPtiProduct?.unit_weight_kg || 0);
-      plain.unit_weight_kg = unitWeight > 0 ? unitWeight : null;
+      let profile = null;
+      try {
+        if (plain.currentPtiProduct) profile = resolvePtiWeightProfile({
+          unitWeightKg: plain.currentPtiProduct.unit_weight_kg,
+          emptySpoolWeightKg: plain.currentPtiProduct.empty_spool_weight_kg,
+          unitWeightIncludesSpoolTare: plain.currentPtiProduct.unit_weight_includes_spool_tare,
+        });
+      } catch {
+        profile = null;
+      }
+      const weighingMatchesBalance = plain.weighed_at != null
+        && Number(plain.weighed_quantity_spools) === qty;
+      const measuredNetWeight = weighingMatchesBalance
+        ? Number(plain.weighed_material_net_weight_kg)
+        : null;
+      const estimatedNetWeight = profile?.configured
+        ? Number((qty * profile.netUnitWeightKg).toFixed(3))
+        : null;
+      plain.unit_weight_kg = profile?.averageUnitWeightKg ?? null;
+      plain.net_unit_weight_kg = profile?.netUnitWeightKg ?? null;
       const unitCostPerKg = Number(plain.unit_cost_per_kg || 0);
-      const transformedCostValue = unitCostPerKg > 0 && unitWeight > 0 ? qty * unitWeight * unitCostPerKg : null;
-      const tare = Number(plain.tare_weight_kg ?? 25.0);
-      const netWeight = Number((qty * (unitWeight || 0)).toFixed(2));
-      const grossWeight = Number((tare + netWeight).toFixed(2));
-      plain.tare_weight_kg = tare;
-      plain.net_weight_kg = netWeight;
-      plain.gross_weight_kg = grossWeight;
+      const transformedCostValue = unitCostPerKg > 0 && profile?.configured
+        ? qty * profile.netUnitWeightKg * unitCostPerKg
+        : null;
+      plain.tare_weight_kg = plain.tare_weight_kg == null ? null : Number(plain.tare_weight_kg);
+      plain.net_weight_kg = measuredNetWeight ?? estimatedNetWeight;
+      plain.gross_weight_kg = weighingMatchesBalance ? Number(plain.weighed_gross_weight_kg) : null;
+      plain.weight_source = weighingMatchesBalance ? 'BASCULA' : profile?.configured ? 'ESTIMADO' : null;
+      plain.weighing_matches_balance = weighingMatchesBalance;
+      plain.weighing_required = qty > 0 && !weighingMatchesBalance;
+      plain.estimated_net_weight_kg = estimatedNetWeight;
       plain.container_type = plain.container_type || 'CARRITO';
       plain.total_value = Number((transformedCostValue ?? qty * price).toFixed(2));
       plain.transformed_cost_value = transformedCostValue == null ? null : Number(transformedCostValue.toFixed(2));
       plain.pti_product_name = plain.currentPtiProduct?.name || plain.currentPtiType?.name || (plain.current_pti_type_id ? `PTI #${plain.current_pti_type_id}` : 'Libre');
       return plain;
     });
+  }
+
+  async getPtiRacksForCurrentShift() {
+    const activeShift = await findLatestOpenExtrusionShiftSession();
+    return this.getPtiRacks(activeShift && !activeShift.handoff_ready_at ? activeShift.id : null);
   }
 
   /**
@@ -4784,7 +5048,7 @@ class ExtrusionService {
       // Session linkage is authoritative when timestamps predate session.opened_at
       // (e.g. a prepared batch attached during recovery or handoff).
       where: { to_area_id: extrusionArea.id, ...preparationShiftScope },
-      attributes: ['id', 'folio', 'formula_id', 'prepared_at', 'shift_session_id', 'total_quantity', 'status'],
+      attributes: ['id', 'folio', 'formula_id', 'prepared_at', 'shift_session_id', 'to_area_id', 'total_quantity', 'status'],
       ...transactionOptions,
     }) : [];
     const preparedIds = preparations.map((row) => Number(row.id));
@@ -4804,7 +5068,7 @@ class ExtrusionService {
       : { recorded_at: { [Op.gte]: start, [Op.lt]: end } };
     const production = await ExtrusionProductionEntry.findAll({
         where: { ...machineFilter, voided_at: null, ...productionShiftScope },
-      attributes: ['id', 'extruder_id', 'queue_id', 'process_preparation_id', 'mixture_qr', 'pieces', 'net_weight_kg', 'standard_unit_weight_kg', 'weight_source', 'recorded_at'],
+      attributes: ['id', 'extruder_id', 'queue_id', 'process_preparation_id', 'mixture_qr', 'pieces', 'net_weight_kg', 'standard_unit_weight_kg', 'weight_source', 'recorded_at', 'voided_at'],
         ...transactionOptions,
       });
     const queues = await ExtruderQueue.findAll({
@@ -5221,8 +5485,12 @@ class ExtrusionService {
   async getExtrusionShiftSchedule({ includeNextCode = true } = {}) {
     const { SystemSetting, ExtrusionShiftSession, ExtrusionShiftClosure } = require('../../database/models');
     const { normalizeShiftSchedule } = require('./services/shiftPolicy');
-    const setting = await SystemSetting.findByPk('extrusion.shift_schedule');
-    const pendingSetting = await SystemSetting.findByPk('extrusion.shift_schedule_pending');
+    const setting = await SystemSetting.findByPk('extrusion.shift_schedule', {
+      attributes: ['key', 'value', 'updated_by', 'updatedAt'],
+    });
+    const pendingSetting = await SystemSetting.findByPk('extrusion.shift_schedule_pending', {
+      attributes: ['key', 'value'],
+    });
     let schedule;
     if (!setting) {
       schedule = normalizeShiftSchedule().schedule;
@@ -5355,15 +5623,21 @@ class ExtrusionService {
       // Serialize first-entry requests from two tabs/devices. The unique indexes
       // remain the final guard, while this lock makes the common path idempotent.
       await sequelize.query("SELECT pg_advisory_xact_lock(hashtext('traceflow:extrusion:shift-entry'))", { transaction });
+      // This branch only projects the active session. The advisory lock above
+      // protects the no-session/auto-start decision; a row lock here would
+      // require table-wide UPDATE, which the least-privilege runtime must not have.
       const openSession = await ExtrusionShiftSession.findOne({
         where: { status: 'ABIERTO' },
         order: [['opened_at', 'DESC']],
         transaction,
-        lock: transaction.LOCK.UPDATE,
       });
       if (openSession) {
         const handoffScheduleSetting = openSession.handoff_ready_at
-          ? await require('../../database/models').SystemSetting.findByPk('extrusion.shift_schedule_pending', { transaction, lock: transaction.LOCK.UPDATE })
+          ? await require('../../database/models').SystemSetting.findByPk('extrusion.shift_schedule_pending', {
+            // Schedule writers share the shift-entry advisory lock above.
+            // This projection must not require UPDATE on system_settings.
+            attributes: ['key', 'value'], transaction,
+          })
           : null;
         let handoffSchedule = schedule;
         if (handoffScheduleSetting) {
@@ -5381,7 +5655,12 @@ class ExtrusionService {
         return { session: openSession, auto_started: false, suggested_shift: suggested, handoff_schedule: openSession.handoff_ready_at ? handoffSchedule : null };
       }
 
-      const pendingScheduleSetting = await require('../../database/models').SystemSetting.findByPk('extrusion.shift_schedule_pending', { transaction, lock: transaction.LOCK.UPDATE });
+      const pendingScheduleSetting = await require('../../database/models').SystemSetting.findByPk('extrusion.shift_schedule_pending', {
+        // The shared shift-entry advisory lock already serializes schedule
+        // writers and first-entry readers. Keep this lookup read-only: the
+        // runtime intentionally has no UPDATE privilege on system_settings.
+        attributes: ['key', 'value'], transaction,
+      });
       if (pendingScheduleSetting) {
         const { normalizeShiftSchedule } = require('./services/shiftPolicy');
         let pendingValue;
@@ -5409,7 +5688,7 @@ class ExtrusionService {
         supervisor_id: Number(user.id),
         opened_at: now,
         status: 'ABIERTO',
-      }, { transaction });
+      }, { transaction, fields: ['shift_date', 'shift_code', 'supervisor_id', 'opened_at', 'status', 'createdAt', 'updatedAt'] });
       if (pendingScheduleSetting) {
         const activeSetting = await require('../../database/models').SystemSetting.findByPk('extrusion.shift_schedule', { transaction, lock: transaction.LOCK.UPDATE });
         if (activeSetting) {
@@ -5449,11 +5728,18 @@ class ExtrusionService {
     const transactionOptions = options.transaction ? { transaction: options.transaction } : {};
     const { getShiftQueueHandoffMode } = require('./services/shiftPolicy');
     const { ExtruderQueue, ProcessPreparation, Extruder, Formula } = require('../../database/models');
-    const queues = await ExtruderQueue.findAll({ where: { shift_session_id: session.id, status: ['ACTIVA', 'EN_ESPERA'] }, ...transactionOptions });
+    const queues = await ExtruderQueue.findAll({
+      where: { shift_session_id: session.id, status: ['ACTIVA', 'EN_ESPERA'] },
+      attributes: ['id', 'extruder_id', 'formula_id', 'status', 'process_preparation_id', 'consumption_order_qr_id', 'output_pti_color'],
+      ...transactionOptions,
+    });
     const output = [];
     for (const queue of queues) {
       const tracked = await this.getPreparedMixTraceableItem(queue.consumption_order_qr_id, options.transaction || null);
-      const preparation = queue.process_preparation_id ? await ProcessPreparation.findByPk(queue.process_preparation_id, transactionOptions) : null;
+      const preparation = queue.process_preparation_id ? await ProcessPreparation.findByPk(queue.process_preparation_id, {
+        attributes: ['id', 'total_quantity', 'remaining_quantity_kg'],
+        ...transactionOptions,
+      }) : null;
       const extruder = await Extruder.findByPk(queue.extruder_id, { attributes: ['id', 'name', 'code'], ...transactionOptions });
       const formula = queue.formula_id ? await Formula.findByPk(queue.formula_id, { attributes: ['id', 'code', 'name'], ...transactionOptions }) : null;
       output.push({
@@ -5486,14 +5772,24 @@ class ExtrusionService {
     const until = session.closed_at || new Date();
     const preparations = await ProcessPreparation.findAll({
       where: { shift_session_id: session.id },
+      attributes: ['id', 'shift_session_id', 'total_quantity'],
       // Material exposes its immutable identifier as `internal_code`; it has no
       // `code` column. Alias it for the session summary response contract.
-      include: [{ model: ProcessPreparationInput, as: 'inputs', required: false, include: [{ model: Material, as: 'material', attributes: ['id', ['internal_code', 'code'], 'name'] }] }],
+      include: [{ model: ProcessPreparationInput, as: 'inputs', attributes: ['id', 'preparation_id', 'material_id', 'source_silo_id', 'source_lote_id', 'source_qr_code_id', 'quantity', 'unit'], required: false, include: [{ model: Material, as: 'material', attributes: ['id', ['internal_code', 'code'], 'name'] }] }],
       ...common,
     });
-    const queueRows = await ExtruderQueue.findAll({ where: { shift_session_id: session.id }, ...common });
-    const production = await ExtrusionProductionEntry.findAll({ where: { shift_session_id: session.id, voided_at: null }, include: [{ model: PtiProduct, as: 'ptiProduct', attributes: ['id', 'code', 'name'] }], ...common });
-    const scrap = await ExtrusionScrapLog.findAll({ where: { shift_session_id: session.id }, ...common });
+    const queueRows = await ExtruderQueue.findAll({ where: { shift_session_id: session.id }, attributes: ['id'], ...common });
+    const production = await ExtrusionProductionEntry.findAll({
+      where: { shift_session_id: session.id, voided_at: null },
+      attributes: ['id', 'shift_session_id', 'voided_at', 'pti_product_id', 'pieces', 'net_weight_kg', 'mixture_consumed_kg'],
+      include: [{ model: PtiProduct, as: 'ptiProduct', attributes: ['id', 'code', 'name'] }],
+      ...common,
+    });
+    const scrap = await ExtrusionScrapLog.findAll({
+      where: { shift_session_id: session.id },
+      attributes: ['id', 'shift_session_id', 'category', 'estimated_weight_kg', 'scrap_weight_kg', 'actual_weight_kg'],
+      ...common,
+    });
     const transitions = await ExtrusionTransition.findAll({ where: { shift_session_id: session.id }, attributes: ['id', 'extruder_id', 'from_mixture_qr', 'to_mixture_qr', 'purge_weight_kg', 'remnant_weight_kg', 'purge_weighed_at', 'remnant_weighed_at'], ...common });
     const handoffs = await ExtrusionShiftMixtureHandoff.findAll({
       where: { [Op.or]: [{ from_shift_session_id: session.id }, { to_shift_session_id: session.id }] },
@@ -5532,7 +5828,7 @@ class ExtrusionService {
     const usedMachines = activity.used_extruders.filter((machine) => machine.has_qualifying_activity);
     const closures = usedMachines.length ? await require('../../database/models').ExtrusionShiftClosure.findAll({
       where: { shift_date: session.shift_date, shift_code: session.shift_code, extruder_id: usedMachines.map((machine) => machine.id), status: 'CERRADO' },
-      attributes: ['extruder_id', 'mass_balance_snapshot'],
+      attributes: ['extruder_id', 'shift_date', 'shift_code', 'status', 'mass_balance_snapshot'],
       ...common,
     }) : [];
     const closedMachineIds = new Set(closures.map((closure) => Number(closure.extruder_id)));
@@ -5556,7 +5852,7 @@ class ExtrusionService {
       mixture_handoff_in_kg: Number(handoffs.filter((row) => Number(row.to_shift_session_id) === Number(session.id)).reduce((sum, row) => sum + Number(row.remaining_balance_kg || 0), 0).toFixed(3)),
       mass_balance_by_extruder: closures.filter((closure) => closure.mass_balance_snapshot).map((closure) => ({ extruder_id: Number(closure.extruder_id), ...closure.mass_balance_snapshot })),
       active_mixes_to_transfer: activeMixesToTransfer,
-      racks_in_custody: await require('../../database/models').PtiRack.count({ where: { custody_shift_session_id: session.id }, ...common }),
+      racks_in_custody: await require('../../database/models').PtiRack.count({ col: 'custody_shift_session_id', where: { custody_shift_session_id: session.id }, ...common }),
       pending_extruder_closures: usedMachines.filter((machine) => !closedMachineIds.has(Number(machine.id))).map((machine) => machine.name || machine.code),
       opened_at: since,
       closed_at: until,
@@ -5577,7 +5873,7 @@ class ExtrusionService {
     const duplicate = await ExtrusionShiftSession.findOne({ where: { shift_date, shift_code: String(shift_code).trim() } });
     if (duplicate) throw Object.assign(new Error('Ya existe un registro operativo para esa fecha y turno. Verifica fecha/turno o solicita una corrección administrativa.'), { statusCode: 409 });
     const { ExtrusionShiftClosure } = require('../../database/models');
-    if (await ExtrusionShiftClosure.count({ where: { shift_date, shift_code: String(shift_code).trim() } })) {
+    if (await ExtrusionShiftClosure.count({ col: 'id', where: { shift_date, shift_code: String(shift_code).trim() } })) {
       throw Object.assign(new Error('Ese turno ya tiene conciliaciones históricas de merma. No puede volver a abrirse con el mismo código y fecha.'), { statusCode: 409 });
     }
     return sequelize.transaction(async (transaction) => {
@@ -5594,11 +5890,14 @@ class ExtrusionService {
         lock: transaction.LOCK.UPDATE,
       });
       if (duplicateInTransaction) throw Object.assign(new Error('Ya existe un registro operativo para esa fecha y turno.'), { statusCode: 409, code: 'EXTRUSION_SHIFT_ALREADY_EXISTS' });
-      if (await ExtrusionShiftClosure.count({ where: { shift_date: requestedDate, shift_code: requestedCode }, transaction })) {
+      if (await ExtrusionShiftClosure.count({ col: 'id', where: { shift_date: requestedDate, shift_code: requestedCode }, transaction })) {
         throw Object.assign(new Error('Ese turno ya tiene conciliaciones históricas de merma. No puede volver a abrirse con el mismo código y fecha.'), { statusCode: 409 });
       }
       const existing = await ExtrusionShiftSession.findOne({ where: { status: 'ABIERTO' }, transaction, lock: transaction.LOCK.UPDATE });
-      const pendingSetting = await SystemSetting.findByPk('extrusion.shift_schedule_pending', { transaction, lock: transaction.LOCK.UPDATE });
+      const pendingSetting = await SystemSetting.findByPk('extrusion.shift_schedule_pending', {
+        // Schedule writers already hold the same shift-entry advisory lock.
+        attributes: ['key', 'value'], transaction,
+      });
       let schedule = currentSchedule;
       if (pendingSetting && (!existing || existing.handoff_ready_at)) {
         let storedPending;
@@ -5656,28 +5955,44 @@ class ExtrusionService {
       if (existing && Number(existing.supervisor_id) === Number(user.id)) {
         throw Object.assign(new Error('El supervisor entrante debe ser distinto al responsable del turno que entrega.'), { statusCode: 403 });
       }
-      const pausedQueues = existing ? await ExtruderQueue.findAll({ where: { shift_session_id: existing.id, status: 'PAUSADA' }, transaction, lock: transaction.LOCK.UPDATE }) : [];
+      const pausedQueues = existing ? await ExtruderQueue.findAll({
+        where: { shift_session_id: existing.id, status: 'PAUSADA' },
+        attributes: ['consumption_order_qr_id', 'process_preparation_id'],
+        transaction, lock: transaction.LOCK.UPDATE,
+      }) : [];
       for (const queue of pausedQueues) {
         const tracked = await this.getPreparedMixTraceableItem(queue.consumption_order_qr_id, transaction, true);
-        const preparation = !tracked && queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, { transaction, lock: transaction.LOCK.UPDATE }) : null;
+        const preparation = !tracked && queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, {
+          attributes: ['id', 'remaining_quantity_kg'], transaction, lock: transaction.LOCK.UPDATE,
+        }) : null;
         const remainingKg = Number(tracked?.quantity_current ?? preparation?.remaining_quantity_kg ?? 0);
         if (remainingKg > 0.001) {
           throw Object.assign(new Error(`La mezcla pausada ${queue.consumption_order_qr_id} conserva ${remainingKg.toFixed(3)} kg. Pésala y define si va a WIP o scrap antes de transferir el turno.`), { statusCode: 409, code: 'EXTRUSION_PAUSED_REMNANT_REQUIRES_DISPOSITION' });
         }
       }
-      const currentQueues = existing ? await ExtruderQueue.findAll({ where: { shift_session_id: existing.id, status: ['ACTIVA', 'EN_ESPERA'] }, transaction, lock: transaction.LOCK.UPDATE }) : [];
+      const currentQueues = existing ? await ExtruderQueue.findAll({
+        where: { shift_session_id: existing.id, status: ['ACTIVA', 'EN_ESPERA'] },
+        attributes: ['id', 'extruder_id', 'status', 'process_preparation_id', 'consumption_order_qr_id', 'formula_id', 'output_pti_color', 'shift_session_id', 'mixture_balance_initial_kg', 'notes'],
+        transaction, lock: transaction.LOCK.UPDATE,
+      }) : [];
       if (currentQueues.some((queue) => queue.status === 'ACTIVA') && !confirm_active_mixture) {
         throw Object.assign(new Error('Confirma que la mezcla activa seguirá en la extrusora y pasará al siguiente turno sin pesarse ni detener la máquina.'), { statusCode: 409, code: 'EXTRUSION_ACTIVE_MIXTURE_CONFIRMATION_REQUIRED' });
       }
       const handoffBalances = [];
       for (const queue of currentQueues) {
         const tracked = await this.getPreparedMixTraceableItem(queue.consumption_order_qr_id, transaction, true);
-        const preparation = queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, { transaction, lock: transaction.LOCK.UPDATE }) : null;
+        // The locked traceable item is authoritative when present. Only lock
+        // the preparation for the legacy fallback that actually uses it.
+        const preparation = !tracked && queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, {
+          attributes: ['id', 'total_quantity', 'remaining_quantity_kg'], transaction, lock: transaction.LOCK.UPDATE,
+        }) : null;
         const balance = Number(tracked?.quantity_current ?? preparation?.remaining_quantity_kg ?? 0);
         handoffBalances.push({ queue, tracked, preparation, balance });
       }
       if (pendingSetting && (!existing || existing.handoff_ready_at)) {
-        const activeSetting = await SystemSetting.findByPk('extrusion.shift_schedule', { transaction, lock: transaction.LOCK.UPDATE });
+        const activeSetting = await SystemSetting.findByPk('extrusion.shift_schedule', {
+          attributes: ['key', 'value', 'updated_by', 'updatedAt'], transaction, lock: transaction.LOCK.UPDATE,
+        });
         if (activeSetting) {
           activeSetting.value = JSON.stringify(schedule);
           activeSetting.updated_by = Number(user.id) || null;
@@ -5694,7 +6009,10 @@ class ExtrusionService {
         await existing.save({ transaction });
         await PtiRack.update({ custody_shift_session_id: null }, { where: { custody_shift_session_id: existing.id }, transaction });
       }
-      const session = await ExtrusionShiftSession.create({ shift_date, shift_code: String(shift_code).trim(), supervisor_id: Number(user.id), opened_at: now, status: 'ABIERTO' }, { transaction });
+      const session = await ExtrusionShiftSession.create(
+        { shift_date, shift_code: String(shift_code).trim(), supervisor_id: Number(user.id), opened_at: now, status: 'ABIERTO' },
+        { transaction, fields: ['shift_date', 'shift_code', 'supervisor_id', 'opened_at', 'status', 'createdAt', 'updatedAt'] },
+      );
       const outgoingSnapshot = existing ? await this.getExtrusionShiftSessionSummary(existing, { transaction }) : null;
       const outgoingHandoffs = [];
       for (const item of handoffBalances) {
@@ -5759,20 +6077,32 @@ class ExtrusionService {
       const activity = await this.getExtrusionShiftActivity({ shift_date: session.shift_date, shift_code: session.shift_code }, { transaction });
       const used = activity.used_extruders.filter((machine) => machine.has_qualifying_activity);
       for (const machine of used) {
-        const closure = await ExtrusionShiftClosure.findOne({ where: { extruder_id: machine.id, shift_date: session.shift_date, shift_code: session.shift_code, status: 'CERRADO' }, transaction });
+        const closure = await ExtrusionShiftClosure.findOne({
+          where: { extruder_id: machine.id, shift_date: session.shift_date, shift_code: session.shift_code, status: 'CERRADO' },
+          attributes: ['id'], transaction,
+        });
         if (!closure) throw Object.assign(new Error(`Falta conciliar merma y scrap de ${machine.name || machine.code} antes de cerrar el turno general.`), { statusCode: 409 });
       }
       const { ExtruderQueue } = require('../../database/models');
-      const pausedQueues = await ExtruderQueue.findAll({ where: { shift_session_id: session.id, status: 'PAUSADA' }, transaction, lock: transaction.LOCK.UPDATE });
+      const pausedQueues = await ExtruderQueue.findAll({
+        where: { shift_session_id: session.id, status: 'PAUSADA' },
+        attributes: ['consumption_order_qr_id', 'process_preparation_id'],
+        transaction, lock: transaction.LOCK.UPDATE,
+      });
       for (const queue of pausedQueues) {
         const tracked = await this.getPreparedMixTraceableItem(queue.consumption_order_qr_id, transaction, true);
-        const preparation = !tracked && queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, { transaction, lock: transaction.LOCK.UPDATE }) : null;
+        const preparation = !tracked && queue.process_preparation_id ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, {
+          attributes: ['id', 'remaining_quantity_kg'], transaction, lock: transaction.LOCK.UPDATE,
+        }) : null;
         const remainingKg = Number(tracked?.quantity_current ?? preparation?.remaining_quantity_kg ?? 0);
         if (remainingKg > 0.001) {
           throw Object.assign(new Error(`La mezcla pausada ${queue.consumption_order_qr_id} conserva ${remainingKg.toFixed(3)} kg. Pésala y define si va a WIP o scrap antes de cerrar el turno.`), { statusCode: 409, code: 'EXTRUSION_PAUSED_REMNANT_REQUIRES_DISPOSITION' });
         }
       }
-      const liveQueues = await ExtruderQueue.findAll({ where: { shift_session_id: session.id, status: ['ACTIVA', 'EN_ESPERA'] }, transaction, lock: transaction.LOCK.UPDATE });
+      const liveQueues = await ExtruderQueue.findAll({
+        where: { shift_session_id: session.id, status: ['ACTIVA', 'EN_ESPERA'] },
+        attributes: ['id'], transaction, lock: transaction.LOCK.UPDATE,
+      });
       if (liveQueues.length) {
         // El turno queda abierto mientras corre la máquina: la aceptación del
         // supervisor entrante hará el cambio de propietario en una transacción.
@@ -5810,7 +6140,13 @@ class ExtrusionService {
     const { Extruder, ExtruderQueue, ExtrusionScrapLog, ExtrusionShiftClosure, ExtrusionTransition, ExtrusionProductionEntry, ExtrusionShiftSession } = require('../../database/models');
     const machineId = Number(extruder_id);
     return sequelize.transaction(async (transaction) => {
-      const machine = await Extruder.findByPk(machineId, { transaction, lock: transaction.LOCK.UPDATE });
+      await sequelize.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))',
+        { replacements: { key: `traceflow-extrusion-shift-close:${machineId}:${shift_date}:${shift_code}` }, transaction },
+      );
+      // Extruder is catalog state; the advisory lock serializes this closure
+      // key without requiring UPDATE access to the machine catalog row.
+      const machine = await Extruder.findByPk(machineId, { transaction });
       if (!machine) throw Object.assign(new Error('Extrusora no encontrada.'), { statusCode: 404 });
       const activeSession = await ExtrusionShiftSession.findOne({ where: { shift_date, shift_code, status: 'ABIERTO' }, transaction, lock: transaction.LOCK.UPDATE });
       const schedule = activeSession ? null : await this.getExtrusionShiftSchedule({ includeNextCode: false });
@@ -5822,10 +6158,18 @@ class ExtrusionService {
       const shiftRecordScope = resolvedSessionId
         ? { [Op.or]: [{ created_at: { [Op.gte]: start, [Op.lt]: end } }, { shift_session_id: resolvedSessionId }] }
         : { created_at: { [Op.gte]: start, [Op.lt]: end } };
-      const existingClosure = await ExtrusionShiftClosure.findOne({ where: { extruder_id: machineId, shift_date, shift_code }, transaction, lock: transaction.LOCK.UPDATE });
+      const existingClosure = await ExtrusionShiftClosure.findOne({ where: { extruder_id: machineId, shift_date, shift_code }, attributes: ['id'], transaction });
       if (existingClosure) throw Object.assign(new Error('Este turno ya fue conciliado y cerrado.'), { statusCode: 409 });
       const logs = await ExtrusionScrapLog.findAll({
         where: { extruder_id: machineId, shift_code, ...shiftRecordScope },
+        attributes: [
+          'id', 'extruder_id', 'shift_session_id', 'from_mixture_qr_id', 'to_mixture_qr_id',
+          'scrap_weight_kg', 'transition_id', 'source_production_entry_id', 'category',
+          'estimated_weight_kg', 'actual_weight_kg', 'valuation_unit_cost', 'valuation_total_cost',
+          'valuation_status', 'source_lote_id', 'from_mix_share', 'to_mix_share',
+          'mixture_consumption_applied', 'actual_weight_method', 'shift_closure_id',
+          'weighed_by', 'weighed_at', 'updated_at',
+        ],
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
@@ -6084,7 +6428,12 @@ class ExtrusionService {
       if (balanceSession) {
         const { ExtrusionShiftMixtureHandoff } = require('../../database/models');
         const [queueRows, incomingHandoffs] = await Promise.all([
-          ExtruderQueue.findAll({ where: { extruder_id: machineId, shift_session_id: balanceSession.id }, transaction, lock: transaction.LOCK.UPDATE }),
+          ExtruderQueue.findAll({
+            where: { extruder_id: machineId, shift_session_id: balanceSession.id },
+            attributes: ['id', 'consumption_order_qr_id', 'mixture_balance_initial_kg', 'process_preparation_id'],
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+          }),
           ExtrusionShiftMixtureHandoff.findAll({ where: { to_shift_session_id: balanceSession.id, extruder_id: machineId }, attributes: ['queue_id', 'mixture_qr', 'remaining_balance_kg'], transaction }),
         ]);
         const handoffQueueIds = new Set(incomingHandoffs.map((row) => Number(row.queue_id)));
@@ -6104,7 +6453,9 @@ class ExtrusionService {
           else if (!handoffQueueIds.has(Number(queue.id))) missingSnapshotQrs.add(qr);
           const tracked = await this.getPreparedMixTraceableItem(qr, transaction, true);
           const prep = !tracked && queue.process_preparation_id
-            ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, { transaction })
+            ? await require('../../database/models').ProcessPreparation.findByPk(queue.process_preparation_id, {
+              attributes: ['id', 'remaining_quantity_kg'], transaction,
+            })
             : null;
           const remaining = Math.max(0, Number(tracked?.quantity_current ?? prep?.remaining_quantity_kg ?? 0));
           // En caso de duplicidad por reencolado, cuenta el saldo físico una vez.
@@ -6199,7 +6550,15 @@ class ExtrusionService {
         closed_by: userId || null,
         closed_at: new Date(),
         notes: balanceNote,
-      }, { transaction });
+      }, {
+        transaction,
+        returning: ['id'],
+        fields: [
+          'extruder_id', 'shift_date', 'shift_code', 'status', 'estimated_scrap_kg', 'actual_scrap_kg',
+          'variance_kg', 'mass_balance_snapshot', 'estimated_scrap_cost', 'actual_scrap_cost',
+          'variance_cost', 'closed_by', 'closed_at', 'notes', 'createdAt', 'updatedAt',
+        ],
+      });
 
       if (logs.length) await ExtrusionScrapLog.update({ shift_closure_id: closure.id }, { where: { id: logs.map((log) => log.id) }, transaction });
 
@@ -6217,6 +6576,7 @@ class ExtrusionService {
       // pesaje real quedó registrado por color en el cierre del turno.
       const unclosedTransitions = await ExtrusionTransition.findAll({
         where: { extruder_id: machineId, shift_code, status: 'ABIERTA', started_at: { [Op.gte]: start, [Op.lt]: end } },
+        attributes: ['id', 'status', 'closed_at', 'closed_by'],
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
@@ -6378,6 +6738,11 @@ class ExtrusionService {
     }));
     const preparations = await ProcessPreparation.findAll({
       where: { to_area_id: area.id },
+      attributes: [
+        'id', 'folio', 'formula_id', 'prepared_at', 'to_area_id', 'total_quantity',
+        'status', 'remaining_quantity_kg',
+        ...(includeFinancials ? ['transformed_cost_per_kg'] : []),
+      ],
       include: [{ model: ProcessFormula, as: 'formula', attributes: ['id', 'name'] }],
       order: [['prepared_at', 'DESC']],
     });
@@ -6585,16 +6950,36 @@ class ExtrusionService {
     const { ExtrusionScrapLog, ProcessPreparation, ExtruderQueue, ExtrusionProductionEntry, Formula, QrCode, TraceableItem } = require('../../database/models');
     const baseQueue = await ExtruderQueue.findOne({
       where: { consumption_order_qr_id: mixture_qr_id },
-      include: [{ model: Formula, as: 'formula' }],
+      attributes: ['id', 'consumption_order_qr_id', 'process_preparation_id', 'formula_id'],
+      include: [{
+        model: Formula,
+        as: 'formula',
+        attributes: ['id', 'name', 'batch_size_kg', 'expected_yield_pieces', 'expected_yield_kg'],
+      }],
     });
     const prep = baseQueue?.process_preparation_id
-      ? await ProcessPreparation.findByPk(baseQueue.process_preparation_id)
-      : await ProcessPreparation.findOne({ where: { folio: mixture_qr_id } });
+      ? await ProcessPreparation.findByPk(baseQueue.process_preparation_id, { attributes: [
+        'id', 'folio', 'total_quantity', 'remaining_quantity_kg', 'formula_snapshot',
+        'transformed_cost_per_kg', 'transformed_value_snapshot', 'cost_valuation_status',
+      ] })
+      : await ProcessPreparation.findOne({
+        where: { folio: mixture_qr_id },
+        attributes: [
+          'id', 'folio', 'total_quantity', 'remaining_quantity_kg', 'formula_snapshot',
+          'transformed_cost_per_kg', 'transformed_value_snapshot', 'cost_valuation_status',
+        ],
+      });
     const qrRecord = await QrCode.findOne({ where: { qr_code: mixture_qr_id }, attributes: ['id'] });
-    const container = qrRecord ? await TraceableItem.findOne({ where: { qr_code_id: qrRecord.id, item_type: 'PREPARED_MIX' } }) : null;
+    const container = qrRecord ? await TraceableItem.findOne({
+      where: { qr_code_id: qrRecord.id, item_type: 'PREPARED_MIX' },
+      attributes: ['id', 'qr_code_id', 'item_type', 'quantity_initial', 'quantity_current'],
+    }) : null;
     const containerScoped = Boolean(container && baseQueue);
     const relatedQueues = prep
-      ? await ExtruderQueue.findAll({ where: { process_preparation_id: prep.id } })
+      ? await ExtruderQueue.findAll({
+        where: { process_preparation_id: prep.id },
+        attributes: ['consumption_order_qr_id'],
+      })
       : (baseQueue ? [baseQueue] : []);
     const relatedQrs = containerScoped ? [mixture_qr_id] : relatedQueues.map((queue) => queue.consumption_order_qr_id);
     if (!relatedQrs.includes(mixture_qr_id)) relatedQrs.push(mixture_qr_id);
@@ -6606,6 +6991,10 @@ class ExtrusionService {
         voided_at: null,
         ...(containerScoped ? { queue_id: baseQueue.id } : prep ? { process_preparation_id: prep.id } : { mixture_qr: mixture_qr_id }),
       },
+      attributes: [
+        'id', 'queue_id', 'process_preparation_id', 'mixture_qr', 'pieces', 'net_weight_kg',
+        'production_value', 'pti_color_snapshot', 'rack_id', 'recorded_at', 'voided_at',
+      ],
       order: [['recorded_at', 'ASC']],
     });
     const outputKg = productionEntries.reduce((sum, entry) => sum + Number(entry.net_weight_kg || 0), 0);
@@ -6617,6 +7006,11 @@ class ExtrusionService {
           { to_mixture_qr_id: { [Op.in]: relatedQrs } },
         ],
       },
+      attributes: [
+        'id', 'from_mixture_qr_id', 'to_mixture_qr_id', 'category', 'estimated_weight_kg',
+        'actual_weight_kg', 'scrap_weight_kg', 'valuation_total_cost', 'color', 'reason',
+        'actual_weight_method', 'created_at',
+      ],
       order: [['created_at', 'DESC']],
     });
     const mixtureScrapLogs = scrapLogs.filter((log) => log.category !== 'MATERIAL_PURGA');
@@ -7371,10 +7765,11 @@ class ExtrusionService {
   /**
    * Crea un nuevo producto PTI (carrete/bobina) enlazado a su fórmula de extrusión.
    */
-  async createPtiProduct(payload) {
-    const { PtiProduct, Formula, Extruder, PtiRack } = require('../../database/models');
+  async createPtiProduct(payload, userId = null) {
+    const { PtiProduct, Formula, Extruder, PtiRack, AuditLog } = require('../../database/models');
     const {
-      code, name, specifications, unit_weight_kg, unit_price, formula_id, material_id, is_active,
+      code, name, specifications, unit_weight_kg, empty_spool_weight_kg,
+      unit_weight_includes_spool_tare, unit_price, formula_id, material_id, is_active,
       extrusion_machine_number, extrusion_machine_id, tape_type, color, denier, tape_count, tape_count_tolerance = 10,
       tape_width_mm, transformed_cost_index = 1,
     } = payload;
@@ -7444,18 +7839,30 @@ class ExtrusionService {
       throw error;
     }
 
-    const weight = unit_weight_kg == null || unit_weight_kg === '' ? null : Number(unit_weight_kg);
+    const profile = resolvePtiWeightProfile({
+      unitWeightKg: unit_weight_kg == null || unit_weight_kg === '' ? null : Number(unit_weight_kg),
+      emptySpoolWeightKg: empty_spool_weight_kg == null || empty_spool_weight_kg === '' ? null : Number(empty_spool_weight_kg),
+      unitWeightIncludesSpoolTare: unit_weight_includes_spool_tare == null || unit_weight_includes_spool_tare === ''
+        ? null
+        : unit_weight_includes_spool_tare,
+    });
+    if (unit_weight_includes_spool_tare != null && unit_weight_includes_spool_tare !== ''
+      && typeof unit_weight_includes_spool_tare !== 'boolean') {
+      throw domainError('Indica si el peso promedio incluye la tara del carrete.', 400, 'PTI_WEIGHT_BASIS_INVALID');
+    }
     const price = Number(unit_price);
-    if (weight === null || !Number.isFinite(weight) || weight <= 0) throw Object.assign(new Error('El peso estándar por bobina es obligatorio y debe ser mayor a cero.'), { statusCode: 400, code: 'PTI_STANDARD_WEIGHT_REQUIRED' });
     if (unit_price !== undefined && (!Number.isFinite(price) || price < 0)) throw Object.assign(new Error('El precio unitario debe ser igual o mayor a cero.'), { statusCode: 400 });
 
     let pti;
     try {
-      pti = await PtiProduct.create({
+      pti = await sequelize.transaction(async (transaction) => {
+        const created = await PtiProduct.create({
         code: ptiCode,
         name: name.trim(),
         specifications: specifications ? specifications.trim() : null,
-        unit_weight_kg: weight,
+        unit_weight_kg: profile.averageUnitWeightKg,
+        empty_spool_weight_kg: profile.emptySpoolWeightKg,
+        unit_weight_includes_spool_tare: profile.unitWeightIncludesSpoolTare,
         unit_price: !isNaN(price) && price >= 0 ? price : 0.00,
         extrusion_machine_number: numericProfile.extrusion_machine_number,
         extrusion_machine_id: machine.id,
@@ -7470,6 +7877,23 @@ class ExtrusionService {
         formula_id: formula ? Number(formula_id) : null,
         material_id: material_id ? Number(material_id) : null,
         is_active: is_active !== undefined ? Boolean(is_active) : true
+        }, { transaction });
+        await AuditLog.create({
+          user_id: userId || null,
+          action: 'CREATE',
+          entity_type: 'PtiProduct',
+          entity_id: String(created.id),
+          module: 'EXTRUSION',
+          description: `PTI ${created.code} creado con perfil de peso.`,
+          before_data: null,
+          after_data: {
+            unit_weight_kg: profile.averageUnitWeightKg,
+            empty_spool_weight_kg: profile.emptySpoolWeightKg,
+            unit_weight_includes_spool_tare: profile.unitWeightIncludesSpoolTare,
+          },
+          metadata: { weight_source: 'CATALOG_PROFILE' },
+        }, { transaction });
+        return created;
       });
     } catch (error) {
       throw normalizePtiFormulaUniqueError(error);
@@ -7481,14 +7905,20 @@ class ExtrusionService {
   /**
    * Actualiza un producto PTI existente (nombre, código, especificaciones, peso unitario, precio unitario, fórmula, estado).
    */
-  async updatePtiProduct(id, payload) {
-    const { PtiProduct, Formula, Extruder, PtiRack } = require('../../database/models');
-    const pti = await PtiProduct.findByPk(id);
+  async updatePtiProduct(id, payload, userId = null) {
+    const { PtiProduct, Formula, Extruder, PtiRack, AuditLog, sequelize } = require('../../database/models');
+    const updatedId = await sequelize.transaction(async (transaction) => {
+    const pti = await PtiProduct.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
     if (!pti) {
       const error = new Error(`Producto PTI con ID ${id} no encontrado.`);
       error.statusCode = 404;
       throw error;
     }
+    const previousWeightProfile = {
+      unit_weight_kg: pti.unit_weight_kg == null ? null : Number(pti.unit_weight_kg),
+      empty_spool_weight_kg: pti.empty_spool_weight_kg == null ? null : Number(pti.empty_spool_weight_kg),
+      unit_weight_includes_spool_tare: pti.unit_weight_includes_spool_tare ?? null,
+    };
 
     if (payload.name !== undefined) {
       if (!payload.name || !payload.name.trim()) {
@@ -7502,7 +7932,7 @@ class ExtrusionService {
     if (payload.code !== undefined && payload.code.trim()) {
       const newCode = payload.code.trim().toUpperCase();
       if (newCode !== pti.code) {
-        const existing = await PtiProduct.findOne({ where: { code: newCode } });
+        const existing = await PtiProduct.findOne({ where: { code: newCode }, transaction });
         if (existing && existing.id !== pti.id) {
           const error = new Error(`El código '${newCode}' ya está en uso por otro producto PTI.`);
           error.statusCode = 400;
@@ -7536,13 +7966,13 @@ class ExtrusionService {
 
     if (payload.extrusion_machine_id !== undefined || payload.extrusion_machine_number !== undefined) {
       const machine = payload.extrusion_machine_id
-        ? await Extruder.findOne({ where: { id: Number(payload.extrusion_machine_id), is_active: true } })
-        : await Extruder.findOne({ where: { machine_number: Number(payload.extrusion_machine_number), is_active: true } });
+        ? await Extruder.findOne({ where: { id: Number(payload.extrusion_machine_id), is_active: true }, transaction })
+        : await Extruder.findOne({ where: { machine_number: Number(payload.extrusion_machine_number), is_active: true }, transaction });
       if (!machine || Number(machine.machine_number) !== Number(payload.extrusion_machine_number ?? machine.machine_number)) {
         throw Object.assign(new Error('La extrusora seleccionada ya no está activa o no coincide con el perfil del PTI.'), { statusCode: 400 });
       }
       if (pti.formula_id) {
-        const assignedFormula = await Formula.findByPk(pti.formula_id);
+        const assignedFormula = await Formula.findByPk(pti.formula_id, { transaction });
         if (assignedFormula && isClientFormulaAllowedOnMachine(assignedFormula, machine) === false) {
           throw Object.assign(new Error(`La fórmula ${assignedFormula.code} no está autorizada para ${machine.name}.`), { statusCode: 409 });
         }
@@ -7551,6 +7981,7 @@ class ExtrusionService {
         const occupiedRack = await PtiRack.findOne({
           where: { current_pti_product_id: pti.id, current_quantity: { [Op.gt]: 0 } },
           attributes: ['id', 'rack_code'],
+          transaction,
         });
         if (occupiedRack) {
           throw Object.assign(new Error(`No se puede cambiar la máquina del PTI mientras el rack ${occupiedRack.rack_code} tenga bobinas. Vacía el rack primero.`), { statusCode: 409 });
@@ -7567,20 +7998,20 @@ class ExtrusionService {
 
     if (payload.formula_id !== undefined) {
       const fId = payload.formula_id === null || payload.formula_id === '' ? null : Number(payload.formula_id);
-      const formula = fId === null ? null : await Formula.findByPk(fId);
+      const formula = fId === null ? null : await Formula.findByPk(fId, { transaction });
       if (fId !== null && !formula) {
         const error = new Error(`La fórmula con ID ${fId} no existe.`);
         error.statusCode = 404;
         throw error;
       }
       if (formula) {
-        const assignedMachine = await Extruder.findByPk(pti.extrusion_machine_id);
+        const assignedMachine = await Extruder.findByPk(pti.extrusion_machine_id, { transaction });
         const formulaAllowed = isClientFormulaAllowedOnMachine(formula, assignedMachine);
         if (formulaAllowed === false) {
           throw Object.assign(new Error(`La fórmula ${formula.code} no está autorizada para la máquina asignada a este PTI.`), { statusCode: 409 });
         }
       }
-      const linkedPti = fId === null ? null : await PtiProduct.findOne({ where: { formula_id: fId } });
+      const linkedPti = fId === null ? null : await PtiProduct.findOne({ where: { formula_id: fId }, transaction });
       if (linkedPti && linkedPti.id !== pti.id) {
         const error = new Error(`La fórmula '${formula.name}' ya tiene enlazado el PTI ${linkedPti.code}.`);
         error.statusCode = 409;
@@ -7589,15 +8020,26 @@ class ExtrusionService {
       pti.formula_id = fId;
     }
 
-    if (payload.unit_weight_kg !== undefined) {
-      const w = payload.unit_weight_kg == null || payload.unit_weight_kg === '' ? null : Number(payload.unit_weight_kg);
-      if (w !== null && (!Number.isFinite(w) || w <= 0)) throw Object.assign(new Error('El peso unitario en kg debe ser mayor a 0 o quedar vacío.'), { statusCode: 400 });
-      pti.unit_weight_kg = w;
-    }
-
-    const resultingActive = payload.is_active === undefined ? pti.is_active : Boolean(payload.is_active);
-    if (resultingActive && (!Number.isFinite(Number(pti.unit_weight_kg)) || Number(pti.unit_weight_kg) <= 0)) {
-      throw Object.assign(new Error('Un PTI activo requiere un peso estándar por bobina mayor a cero. Captúralo antes de guardar.'), { statusCode: 400, code: 'PTI_STANDARD_WEIGHT_REQUIRED' });
+    const weightProfileFields = ['unit_weight_kg', 'empty_spool_weight_kg', 'unit_weight_includes_spool_tare'];
+    const weightProfileRequested = weightProfileFields.some((field) => payload[field] !== undefined);
+    if (weightProfileRequested) {
+      const unitWeightRaw = payload.unit_weight_kg === undefined ? pti.unit_weight_kg : payload.unit_weight_kg;
+      const emptySpoolRaw = payload.empty_spool_weight_kg === undefined ? pti.empty_spool_weight_kg : payload.empty_spool_weight_kg;
+      const includesTareRaw = payload.unit_weight_includes_spool_tare === undefined
+        ? pti.unit_weight_includes_spool_tare
+        : payload.unit_weight_includes_spool_tare;
+      const includesTare = includesTareRaw == null || includesTareRaw === '' ? null : includesTareRaw;
+      if (includesTare !== null && typeof includesTare !== 'boolean') {
+        throw domainError('Indica si el peso promedio incluye la tara del carrete.', 400, 'PTI_WEIGHT_BASIS_INVALID');
+      }
+      const profile = resolvePtiWeightProfile({
+        unitWeightKg: unitWeightRaw == null || unitWeightRaw === '' ? null : Number(unitWeightRaw),
+        emptySpoolWeightKg: emptySpoolRaw == null || emptySpoolRaw === '' ? null : Number(emptySpoolRaw),
+        unitWeightIncludesSpoolTare: includesTare,
+      });
+      pti.unit_weight_kg = profile.averageUnitWeightKg;
+      pti.empty_spool_weight_kg = profile.emptySpoolWeightKg;
+      pti.unit_weight_includes_spool_tare = profile.unitWeightIncludesSpoolTare;
     }
 
     if (payload.unit_price !== undefined) {
@@ -7619,11 +8061,31 @@ class ExtrusionService {
     }
 
     try {
-      await pti.save();
+      await pti.save({ transaction });
     } catch (error) {
       throw normalizePtiFormulaUniqueError(error);
     }
-    return await this.getPtiProductById(pti.id);
+    const currentWeightProfile = {
+      unit_weight_kg: pti.unit_weight_kg == null ? null : Number(pti.unit_weight_kg),
+      empty_spool_weight_kg: pti.empty_spool_weight_kg == null ? null : Number(pti.empty_spool_weight_kg),
+      unit_weight_includes_spool_tare: pti.unit_weight_includes_spool_tare ?? null,
+    };
+    if (weightProfileRequested && JSON.stringify(previousWeightProfile) !== JSON.stringify(currentWeightProfile)) {
+      await AuditLog.create({
+        user_id: userId || null,
+        action: 'UPDATE',
+        entity_type: 'PtiProduct',
+        entity_id: String(pti.id),
+        module: 'EXTRUSION',
+        description: `Perfil de peso del PTI ${pti.code} actualizado.`,
+        before_data: previousWeightProfile,
+        after_data: currentWeightProfile,
+        metadata: { weight_profile_changed: true },
+      }, { transaction });
+    }
+    return pti.id;
+    });
+    return this.getPtiProductById(updatedId);
   }
 
   /**
@@ -7881,6 +8343,9 @@ class ExtrusionService {
     const siloIds = silos.map((silo) => Number(silo.id));
     const fifoLots = siloIds.length
       ? await SiloReceiptLot.findAll({
+        attributes: ['id', 'silo_id', 'invoice_folio', 'invoice_date', 'received_at', 'lot_kind',
+          'material_id', 'quantity_received_kg', 'remaining_quantity_kg', 'invoice_currency',
+          ...(allowCosts ? ['invoice_unit_cost', 'unit_cost_mxn', 'unit_cost_usd', 'exchange_rate_mxn_per_usd'] : [])],
         where: { silo_id: { [Op.in]: siloIds }, remaining_quantity_kg: { [Op.gt]: 0 } },
         order: [['received_at', 'ASC'], ['invoice_date', 'ASC'], ['id', 'ASC']],
       })

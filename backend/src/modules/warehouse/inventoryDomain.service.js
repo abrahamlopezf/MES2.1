@@ -1,4 +1,5 @@
 const { Inventory, Lote, InventoryMovement, TipoBaja } = require('../../database/models');
+const { randomUUID } = require('node:crypto');
 
 class InventoryDomainService {
   /**
@@ -40,21 +41,26 @@ class InventoryDomainService {
       is_active: true
     }, { transaction });
 
-    // 2. Upsert Inventario (Consolidado por material_id)
-    let inventory = await Inventory.findOne({
-      where: { material_id },
-      transaction
+    // 2. Incrementar el saldo consolidado por material de forma atómica.
+    await Inventory.sequelize.query(`
+      INSERT INTO public.inventories (uuid, material_id, amount, created_at, updated_at)
+      VALUES (:uuid, :materialId, :amount, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT (material_id) DO UPDATE
+         SET amount = public.inventories.amount + EXCLUDED.amount,
+             updated_at = CURRENT_TIMESTAMP
+    `, {
+      replacements: {
+        uuid: randomUUID(),
+        materialId: material_id,
+        amount: Number(quantity),
+      },
+      transaction,
     });
 
-    if (inventory) {
-      inventory.amount = Number(inventory.amount) + Number(quantity);
-      await inventory.save({ transaction });
-    } else {
-      inventory = await Inventory.create({
-        material_id,
-        amount: quantity
-      }, { transaction });
-    }
+    const inventory = await Inventory.findOne({
+      where: { material_id },
+      transaction,
+    });
 
     return { lote, inventory };
   }

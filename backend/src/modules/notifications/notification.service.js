@@ -2,6 +2,7 @@ const { Notification, User } = require('../../database/models');
 
 const getNotifications = async (userId) => {
   const notifications = await Notification.findAll({
+    attributes: ['id', 'type', 'title', 'message', 'is_read', 'read_at', 'createdAt'],
     where: { recipient_id: userId },
     order: [['created_at', 'DESC']],
     limit: 50,

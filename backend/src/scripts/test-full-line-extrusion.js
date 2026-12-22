@@ -20,12 +20,14 @@ const {
   Area,
   Location,
 } = require('../database/models');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 
 const inventoryDomainService = require('../modules/warehouse/inventoryDomain.service');
 const consumptionOrderService = require('../modules/warehouse/consumptionOrder.service');
 const extrusionService = require('../modules/extrusion/extrusion.service');
 
 async function runFullLineExtrusionTest() {
+  await assertDisposableWriteTarget(sequelize);
   console.log('===============================================================');
   console.log('🧪 PRUEBA MANUAL / INTEGRAL DE TODA LA LÍNEA: ALMACÉN -> EXTRUSIÓN');
   console.log('===============================================================');

@@ -1,5 +1,7 @@
 # Inventario y Consolidación de Pruebas — TraceFlow MES (Fase 3)
 
+> **AVISO DE SEGURIDAD (2026-12-04):** Este inventario contiene procedimientos históricos con bases por fecha, puerto PostgreSQL 5433, copias de DEV e inserciones directas. No ejecutar esos comandos. Fueron reemplazados por la política de `.agents/AGENTS.md`: pruebas con escrituras únicamente en `sistema_enterprise_test_disposable`, tras pasar `dbGuard.js`; respaldos fuera del repositorio. El contenido se conserva como evidencia histórica.
+
 ## 1. Propósito y Alcance
 
 Este documento consolida la auditoría completa de **todos los archivos de pruebas, validaciones, scripts de diagnóstico y experimentación** del proyecto TraceFlow MES, diferenciando estrictamente entre:

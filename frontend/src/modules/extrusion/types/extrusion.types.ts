@@ -55,6 +55,9 @@ export interface PtiProduct {
   name: string;
   specifications?: string;
   unit_weight_kg: number | null;
+  empty_spool_weight_kg?: number | null;
+  unit_weight_includes_spool_tare?: boolean | null;
+  net_unit_weight_kg?: number | null;
   unit_price: number;
   extrusion_machine_number: number | null;
   extrusion_machine_id?: number | null;
@@ -89,6 +92,8 @@ export interface CreatePtiProductPayload {
   tape_width_mm?: number;
   transformed_cost_index?: number;
   unit_weight_kg?: number | null;
+  empty_spool_weight_kg?: number | null;
+  unit_weight_includes_spool_tare?: boolean | null;
   unit_cost_per_kg?: number | null;
   unit_price?: number;
   formula_id?: number | null;
@@ -110,6 +115,8 @@ export interface UpdatePtiProductPayload {
   tape_width_mm?: number | null;
   transformed_cost_index?: number;
   unit_weight_kg?: number | null;
+  empty_spool_weight_kg?: number | null;
+  unit_weight_includes_spool_tare?: boolean | null;
   unit_price?: number;
   formula_id?: number | null;
   material_id?: number | null;
@@ -147,6 +154,16 @@ export interface PtiRack {
   notes?: string;
   unit_price?: number;
   unit_weight_kg?: number | null;
+  tare_weight_kg?: number | null;
+  weighed_gross_weight_kg?: number | null;
+  weighed_material_net_weight_kg?: number | null;
+  weighed_quantity_spools?: number | null;
+  weighed_at?: string | null;
+  weighed_by?: number | null;
+  net_weight_kg?: number | null;
+  gross_weight_kg?: number | null;
+  weighing_matches_balance?: boolean;
+  weight_source?: 'BASCULA' | 'ESTIMADO_ESTANDAR' | 'PENDIENTE';
   unit_cost_per_kg?: number | null;
   total_value?: number;
   transformed_cost_value?: number | null;
@@ -167,6 +184,23 @@ export interface ExtruderQueue {
   status: QueueStatus;
   notes?: string;
   container_remaining_quantity_kg?: number | null;
+  allowed_actions?: string[];
+  actionContract?: {
+    verified: boolean;
+    route: string;
+    allowedAction: string | null;
+    policyVersion: string;
+    shiftSessionId?: number;
+    reason?: string;
+  };
+  transferActionContract?: {
+    verified: boolean;
+    route: string;
+    allowedAction: string | null;
+    policyVersion: string;
+    shiftSessionId?: number;
+    reason?: string;
+  };
   preparation?: { id: number; remaining_quantity_kg: number | null } | null;
   formula?: Formula;
   created_at?: string;
@@ -190,6 +224,7 @@ export interface TransferMixContainerPayload {
 }
 
 export interface ExtruderMachineInfo {
+  pti_ingress_destination?: 'TELARES_BANDA' | 'TELARES_ROLLO' | null;
   id: number;
   code?: string;
   machine_number?: number | null;

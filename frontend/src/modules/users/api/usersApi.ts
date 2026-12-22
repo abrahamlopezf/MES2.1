@@ -7,7 +7,14 @@ export const getUsersRequest = async (): Promise<{ data: UserDTO[] }> => {
   return response.data;
 };
 
-export const createUserRequest = async (payload: Partial<UserDTO>): Promise<{ data: UserDTO }> => {
+export type CreateUserResponse = {
+  data: {
+    user: UserDTO;
+    temporary_password: string | null;
+  };
+};
+
+export const createUserRequest = async (payload: Partial<UserDTO>): Promise<CreateUserResponse> => {
   const response = await axiosClient.post(API_ENDPOINTS.users, payload);
   return response.data;
 };

@@ -24,12 +24,12 @@ export const useCreateUserMutation = () => {
     mutationFn: async (payload: UserFormValues) => {
       const dtoPayload = {
         ...userAdapter.toDTO(payload),
-        // Conserva la contraseña temporal elegida en el formulario; usa el valor
-        // predeterminado solo cuando el usuario dejó el campo vacío.
-        password: payload.password || 'Temporal123!',
       };
       const response = await createUserRequest(dtoPayload);
-      return userAdapter.toDomain(response.data);
+      return {
+        user: userAdapter.toDomain(response.data.user),
+        temporaryPassword: response.data.temporary_password || null,
+      };
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.users.all });

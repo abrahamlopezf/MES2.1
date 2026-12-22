@@ -30,6 +30,8 @@ type Draft = {
   tape_width_mm: string;
   transformed_cost_index: string;
   unit_weight_kg: string;
+  empty_spool_weight_kg: string;
+  unit_weight_includes_spool_tare: string;
   unit_price: string;
   formula_id: string;
   specifications: string;
@@ -39,7 +41,8 @@ type Draft = {
 const emptyDraft = (): Draft => ({
   code: '', extrusion_machine_number: '', tape_type: '', color: '', denier: '',
   tape_count: '', tape_count_tolerance: '10', tape_width_mm: '',
-  transformed_cost_index: '1.0000', unit_weight_kg: '', unit_price: '0',
+  transformed_cost_index: '1.0000', unit_weight_kg: '', empty_spool_weight_kg: '',
+  unit_weight_includes_spool_tare: '', unit_price: '0',
   formula_id: '', specifications: '', is_active: true,
 });
 
@@ -61,6 +64,8 @@ const toDraft = (product: PtiProduct): Draft => ({
   tape_width_mm: String(product.tape_width_mm ?? ''),
   transformed_cost_index: String(product.transformed_cost_index ?? 1),
   unit_weight_kg: product.unit_weight_kg == null ? '' : String(product.unit_weight_kg),
+  empty_spool_weight_kg: product.empty_spool_weight_kg == null ? '' : String(product.empty_spool_weight_kg),
+  unit_weight_includes_spool_tare: product.unit_weight_includes_spool_tare == null ? '' : String(product.unit_weight_includes_spool_tare),
   unit_price: String(product.unit_price ?? 0),
   formula_id: product.formula_id == null ? '' : String(product.formula_id),
   specifications: product.specifications || '',
@@ -104,9 +109,21 @@ export const PtiCatalogPanel: React.FC = () => {
       toast.error('El nombre de la ficha PTI debe corresponder a un solo color y coincidir con el campo Color.');
       return;
     }
-    const standardUnitWeight = Number(draft.unit_weight_kg);
-    if (!Number.isFinite(standardUnitWeight) || standardUnitWeight <= 0) {
-      toast.error('Registra el peso estándar por bobina en kg para poder calcular ingresos a rack por piezas y por peso.');
+    const standardUnitWeight = draft.unit_weight_kg === '' ? null : Number(draft.unit_weight_kg);
+    const includesSpoolTare = draft.unit_weight_includes_spool_tare === ''
+      ? null
+      : draft.unit_weight_includes_spool_tare === 'true';
+    const emptySpoolWeight = draft.empty_spool_weight_kg === '' ? null : Number(draft.empty_spool_weight_kg);
+    if (standardUnitWeight != null && (!Number.isFinite(standardUnitWeight) || standardUnitWeight <= 0)) {
+      toast.error('El peso promedio por carrete debe ser mayor a cero o quedar pendiente.');
+      return;
+    }
+    if (standardUnitWeight != null && includesSpoolTare == null) {
+      toast.error('Indica si el peso promedio incluye el carrete vacío.');
+      return;
+    }
+    if (includesSpoolTare === true && (!Number.isFinite(Number(emptySpoolWeight)) || Number(emptySpoolWeight) <= 0)) {
+      toast.error('Captura el peso del carrete vacío para calcular el peso neto del material.');
       return;
     }
     const payload: CreatePtiProductPayload = {
@@ -121,7 +138,9 @@ export const PtiCatalogPanel: React.FC = () => {
       tape_count_tolerance: Number(draft.tape_count_tolerance),
       tape_width_mm: Number(draft.tape_width_mm),
       transformed_cost_index: allowCosts ? Number(draft.transformed_cost_index) : (editing ? Number(editing.transformed_cost_index ?? 1) : 1),
-      unit_weight_kg: draft.unit_weight_kg === '' ? null : Number(draft.unit_weight_kg),
+      unit_weight_kg: standardUnitWeight,
+      empty_spool_weight_kg: emptySpoolWeight,
+      unit_weight_includes_spool_tare: includesSpoolTare,
       unit_price: allowCosts ? Number(draft.unit_price || 0) : (editing ? Number(editing.unit_price || 0) : 0),
       formula_id: draft.formula_id ? Number(draft.formula_id) : null,
       specifications: draft.specifications.trim() || undefined,
@@ -230,7 +249,9 @@ export const PtiCatalogPanel: React.FC = () => {
               </>
             )}
             <div className={`grid gap-3 ${allowCosts ? 'sm:grid-cols-2' : 'sm:grid-cols-1'}`}>
-              <label className="text-sm font-bold">Peso estándar por bobina (kg) *<Input required type="number" min="0.001" step="0.001" value={draft.unit_weight_kg} onChange={(e) => set('unit_weight_kg', e.target.value)} placeholder="Ej. 6.800" className="mt-1 min-h-12 text-base" /><span className="mt-1 block text-xs font-normal text-muted-foreground">Dato requerido para estimar kg por piezas y convertir kg a piezas en Ingreso a racks.</span></label>
+              <label className="text-sm font-bold">Peso promedio por carrete (kg)<Input type="number" min="0.001" step="0.001" value={draft.unit_weight_kg} onChange={(e) => set('unit_weight_kg', e.target.value)} placeholder="Pendiente de confirmar" className="mt-1 min-h-12 text-base" /><span className="mt-1 block text-xs font-normal text-muted-foreground">Sin este estándar, el sistema no estima piezas a partir de kg; requiere conteo físico y pesaje.</span></label>
+              <label className="text-sm font-bold">¿El promedio incluye el carrete vacío?<select value={draft.unit_weight_includes_spool_tare} onChange={(e) => set('unit_weight_includes_spool_tare', e.target.value)} className="mt-1 min-h-12 w-full rounded-md border border-border bg-background px-3 text-base"><option value="">Sin definir</option><option value="true">Sí, incluye el carrete</option><option value="false">No, es solo material</option></select><span className="mt-1 block text-xs font-normal text-muted-foreground">Configúralo al registrar el promedio para habilitar cálculos netos.</span></label>
+              <label className="text-sm font-bold">Peso del carrete vacío (kg)<Input type="number" min="0.001" step="0.001" value={draft.empty_spool_weight_kg} onChange={(e) => set('empty_spool_weight_kg', e.target.value)} placeholder="Pendiente de confirmar" className="mt-1 min-h-12 text-base" /><span className="mt-1 block text-xs font-normal text-muted-foreground">Necesario para descontar la tara del carrete al calcular peso neto desde la báscula.</span></label>
               {allowCosts && (
                 <label className="text-sm font-bold">Precio unitario histórico ($/bobina)<Input type="number" min="0" step="0.01" value={draft.unit_price} onChange={(e) => set('unit_price', e.target.value)} className="mt-1 min-h-12 text-base" /></label>
               )}

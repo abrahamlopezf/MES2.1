@@ -5,6 +5,7 @@ const crypto = require('crypto');
 
 const db = require('../../database/models');
 const env = require('../../config/env');
+const { canUseIndustrialApprover } = require('./industrialApproverIsolation');
 
 const buildUserPayload = (user) => {
   const plainUser = user.get({ plain: true });
@@ -99,7 +100,7 @@ const login = async ({ identifier, password }) => {
     true
   );
 
-  if (!user) {
+  if (!user || !canUseIndustrialApprover(user, env, process.env)) {
     const error = new Error('Usuario o contraseña incorrectos.');
     error.statusCode = 401;
     throw error;
@@ -130,7 +131,7 @@ const login = async ({ identifier, password }) => {
   await user.update({
     last_login_at: new Date(),
     session_token: sessionToken,
-  });
+  }, { silent: true });
 
   const refreshedUser = await findUserWithSecurityData({ id: user.id }, false);
 
@@ -158,7 +159,7 @@ const authorizeExtrusionMix = async (actorUserId, { identifier, password }) => {
   const validPassword = approver?.password_hash
     ? await bcrypt.compare(password, approver.password_hash)
     : false;
-  if (!approver || !approver.is_active || !approver.role?.is_active || !authorizedRoles.has(roleCode) || !validPassword) {
+  if (!approver || !canUseIndustrialApprover(approver, env, process.env) || !approver.is_active || !approver.role?.is_active || !authorizedRoles.has(roleCode) || !validPassword) {
     const error = new Error('Credenciales inválidas o el usuario no tiene autorización de Admin/Superadmin.');
     error.statusCode = 401;
     throw error;

@@ -282,12 +282,15 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
   const ppIngredient = ppIngredients[0] || null;
   const requiredKgPerBatch = (item: any) => Number(item?.required_quantity || 0);
   const ppRequiredKg = Number(ppIngredients.reduce((sum: number, item: any) => sum + requiredKgPerBatch(item), 0).toFixed(3));
+  const ppEligibleMaterialIds = useMemo(() => new Set(ppIngredients.flatMap((item: any) =>
+    (item.allowed_material_ids || [item.material_id]).map(Number)
+  )), [ppIngredients]);
   const ppSiloStockKg = Number(silos.reduce((sum: number, silo: any) => sum + (Number(silo.current_stock_kg) || 0), 0).toFixed(3));
   const ppWipAvailableKg = Number(ppIngredients.reduce((sum: number, item: any) => sum + getPpWipCoverageKg(item), 0).toFixed(3));
   const ppPreviouslyConsumedSiloKg = Number(ppIngredients.reduce((sum: number, item: any) => sum + Number(item.previously_consumed_silo_kg || 0), 0).toFixed(3));
   const ppWarehousePackageAvailableKg = Number(ppIngredients.reduce((sum: number, item: any) => sum + getWarehousePackageAvailableKg(item), 0).toFixed(3));
   const ppScannedWipKg = Number(inputs.reduce((sum, input) =>
-    ppIngredients.some((item: any) => Number(item.material_id) === Number(input.material_id))
+    ppEligibleMaterialIds.has(Number(input.material_id))
       ? sum + (Number(input.quantity) || 0)
       : sum, 0).toFixed(3));
   const ppRemainingDemandKg = Number(Math.max(0, ppRequiredKg - ppPreviouslyConsumedSiloKg).toFixed(3));
@@ -308,13 +311,13 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
   const hasSufficientIngredients = nonPpIngredients.every((item: any) =>
     Number(item.available_wip_kg || 0) + 0.005 >= requiredKgPerBatch(item)
   );
-  const allWipAvailable = hasSufficientIngredients && !ppMustRequestFromWarehouse;
+  const hasFormulaIngredients = formulaItems.length > 0;
+  const allWipAvailable = hasFormulaIngredients && hasSufficientIngredients && !ppMustRequestFromWarehouse;
 
   // Totales por origen para no mezclar el PP escaneado con los aditivos.
   const totalScannedNonPpKg = useMemo(() => {
-    const ppMaterialIds = new Set(ppIngredients.map((item: any) => Number(item.material_id)));
-    return inputs.reduce((sum, item) => ppMaterialIds.has(Number(item.material_id)) ? sum : sum + (Number(item.quantity) || 0), 0);
-  }, [inputs, ppIngredients]);
+    return inputs.reduce((sum, item) => ppEligibleMaterialIds.has(Number(item.material_id)) ? sum : sum + (Number(item.quantity) || 0), 0);
+  }, [inputs, ppEligibleMaterialIds]);
   const totalScannedKg = Number((totalScannedNonPpKg + ppScannedWipKg).toFixed(3));
 
   // Verificación de stock en Silo para el PP de este lote
@@ -463,14 +466,14 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
           name: singleItem.material_name,
           material_code: singleItem.material_code,
           description: isPpMaterial(singleItem)
-            ? `PP prioritario en costales. Faltan ${missing.toFixed(2)} kg en WIP; se solicita hasta ${requestable.toFixed(2)} kg en empaques completos. El resto podrá salir de silos.`
+            ? `PP prioritario desde Almacén. Faltan ${missing.toFixed(2)} kg en WIP; solicita hasta ${requestable.toFixed(2)} kg por ODC respetando FIFO y las presentaciones registradas. El silo cubre solo el saldo posterior.`
             : `Faltan ${missing.toFixed(2)} kg en WIP Extrusión (Receta requiere ${req.toFixed(2)} kg)`
         },
         unit: { code: 'KG' },
         isConfirmed: false
       }];
 
-      const notesStr = `Solicitud de insumo individual para Extrusión - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. Material: ${singleItem.material_name}. Faltante en piso: ${missing.toFixed(2)} kg.${isPpMaterial(singleItem) ? ' PP en costales tiene prioridad; los silos solo cubrirán el saldo.' : ''}`;
+      const notesStr = `Solicitud de insumo individual para Extrusión - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. Material: ${singleItem.material_name}. Faltante en piso: ${missing.toFixed(2)} kg.${isPpMaterial(singleItem) ? ' El inventario de PP disponible en Almacén tiene prioridad por ODC; los silos solo cubrirán el saldo posterior.' : ''}`;
 
       setOdcInitialItems(preloaded);
       setOdcInitialNotes(notesStr);
@@ -509,7 +512,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
             name: item.material_name,
             material_code: item.material_code,
             description: isPpMaterial(item)
-              ? `PP en costales primero: faltan ${missing.toFixed(2)} kg en WIP; ODC hasta ${requestable.toFixed(2)} kg en paquetes completos. El saldo se alimenta desde silo.`
+              ? `PP de Almacén primero: faltan ${missing.toFixed(2)} kg en WIP; ODC hasta ${requestable.toFixed(2)} kg respetando FIFO y las presentaciones registradas. El saldo se alimenta desde silo.`
               : `Receta: ${selectedFormula?.name || ''} - Requerido: ${req.toFixed(2)} kg`
           },
           unit: { code: 'KG' },
@@ -523,7 +526,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
         return;
       }
 
-      notesStr = `Solicitud de materiales para Mezcladora - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. El PP disponible en empaques se surte primero a WIP; el faltante se cubre desde silos.`;
+      notesStr = `Solicitud de materiales para Mezcladora - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. El PP disponible en Almacén se surte primero a WIP por ODC, respetando FIFO y presentaciones; el faltante posterior se cubre desde silos.`;
     } else {
       // El WIP cubre la fórmula con stock existente; solicitar solo el déficit
       // respecto al tamaño total de mezcla (incluye varias tandas/contendedores).
@@ -541,7 +544,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
           sum + (isPpMaterial(item) ? 0 : Number(item.unscannable_wip_kg || 0)), 0);
         toast.info(unscannableKg > 0.005
           ? `El stock físico cubre la receta, pero ${unscannableKg.toFixed(2)} kg no tienen un QR hijo activo. No se creó una ODC duplicada; hay que corregir el QR/WIP existente.`
-          : 'No hay paquetes de PP disponibles ni otros faltantes en WIP; los silos pueden cubrir el PP restante.');
+          : 'No hay inventario de PP surtible mediante ODC ni otros faltantes en WIP; los silos pueden cubrir el PP restante.');
         return;
       }
 
@@ -558,7 +561,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
             name: item.material_name,
             material_code: item.material_code,
             description: isPpMaterial(item)
-              ? `PP prioritario en costales. Receta: ${req.toFixed(2)} kg; WIP: ${wip.toFixed(2)} kg; faltante: ${missing.toFixed(2)} kg; se solicitan hasta ${requestable.toFixed(2)} kg en paquetes completos y silo cubre el resto.`
+              ? `PP prioritario desde Almacén. Receta: ${req.toFixed(2)} kg; WIP: ${wip.toFixed(2)} kg; faltante: ${missing.toFixed(2)} kg; se solicitan hasta ${requestable.toFixed(2)} kg por ODC respetando FIFO y presentaciones; silo cubre el resto.`
               : `Requerido para esta mezcla: ${req.toFixed(2)} kg. WIP disponible: ${wip.toFixed(2)} kg. Faltante a solicitar: ${missing.toFixed(2)} kg.`
           },
           unit: { code: 'KG' },
@@ -566,10 +569,10 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
         };
       });
 
-      notesStr = `Solicitud de materiales faltantes para Mezcladora - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. PP en costales tiene prioridad cuando hay empaques disponibles; silo cubre solo el faltante.`;
+      notesStr = `Solicitud de materiales faltantes para Mezcladora - Fórmula: ${selectedFormula?.name || ''} ${selectedFormula?.code ? `(${selectedFormula.code})` : ''}. El PP disponible en Almacén se solicita por ODC y se consume antes del silo; el silo cubre solo el faltante posterior.`;
     }
 
-    toast.info('ODC preparada con faltantes de fórmula; PP en empaques se prioriza y el silo cubre solo el saldo.');
+    toast.info('ODC preparada con faltantes de fórmula; el PP de Almacén tiene prioridad y el silo cubrirá solo el saldo posterior.');
 
     setOdcInitialItems(preloaded);
     setOdcInitialNotes(notesStr);
@@ -610,6 +613,22 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
 
       if (!matchingItem) {
         const err = `El material escaneado "${childData.material_name}" (${childData.material_code || 'S/C'}) no forma parte de la receta de esta fórmula.`;
+        setScanError(err);
+        toast.error(err);
+        setRecognizedChildQr(null);
+        return;
+      }
+
+      // El backend entrega la lista FIFO disponible. Guiamos cada escaneo al
+      // siguiente QR de esa lista para consumir primero el WIP más antiguo y
+      // después los insumos recibidos recientemente por ODC.
+      const { nextFifoSack } = getMaterialFifoState(matchingItem);
+      const expectedFifoQr = nextFifoSack?.qr_code;
+      if (expectedFifoQr && childData.qr_code.trim().toUpperCase() !== expectedFifoQr.trim().toUpperCase()) {
+        const expectedOrigin = nextFifoSack.source_type === 'ODC'
+          ? `material surtido por ODC${nextFifoSack.source_order_number ? ` ${nextFifoSack.source_order_number}` : ''}`
+          : 'material que ya estaba en el WIP';
+        const err = `Sigue el orden FIFO: escanea primero ${expectedOrigin} (${expectedFifoQr}).`;
         setScanError(err);
         toast.error(err);
         setRecognizedChildQr(null);
@@ -1357,15 +1376,19 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
                   </label>
                   {selectedSilo && (
                     <Badge
-                      variant={hasSufficientPpInSilo ? 'success' : 'destructive'}
+                      variant={ppMustRequestFromWarehouse ? 'destructive' : hasSufficientPpInSilo ? 'success' : 'destructive'}
                       className="text-[10px] font-mono font-bold shrink-0"
                     >
-                      {ppSiloRequiredKg <= 0.0005 ? '✅ CUBIERTO EN WIP' : hasSufficientPpInSilo ? '✅ WIP + SILOS LISTOS' : '⚠️ REVISAR SILOS'}
+                      {ppMustRequestFromWarehouse ? 'ODC DE COSTALES REQUERIDA' : ppSiloRequiredKg <= 0.0005 ? '✅ CUBIERTO EN WIP' : hasSufficientPpInSilo ? '✅ WIP + SILOS LISTOS' : '⚠️ REVISAR SILOS'}
                     </Badge>
                   )}
                 </div>
 
-                {ppSiloRequiredKg <= 0.0005 ? (
+                {ppMustRequestFromWarehouse ? (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm font-semibold text-amber-800 dark:text-amber-200">
+                    Almacén tiene <strong>{ppWarehousePackageAvailableKg.toLocaleString()} kg</strong> de PP disponibles para surtir por ODC. Solicítalos y confirma su ingreso a WIP primero; se respetarán FIFO y las presentaciones registradas. El silo solo cubrirá el faltante posterior.
+                  </div>
+                ) : ppSiloRequiredKg <= 0.0005 ? (
                   <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-sm font-semibold text-emerald-800 dark:text-emerald-200">
                     El PP requerido está cubierto por costales con QR hijo en WIP. No se descontará PP de silos para esta mezcla.
                   </div>
@@ -1480,7 +1503,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
               <div className={`h-full transition-all duration-300 ${isBatchBalanced ? 'bg-emerald-500' : 'bg-primary'}`} style={{ width: `${Math.min(100, progressPercent)}%` }} />
             </div>
             <div className="mt-2 flex flex-col gap-1 text-sm font-medium text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-              <span>PP: {ppWipDoseRequiredKg.toFixed(2)} kg de costales/WIP + {ppSiloRequiredKg.toFixed(2)} kg de silo{ppPreviouslyConsumedSiloKg > 0.005 ? ` · ${ppPreviouslyConsumedSiloKg.toFixed(2)} kg de silo ya consumidos` : ''}</span>
+              <span>{ppMustRequestFromWarehouse ? `PP: ODC pendiente para ${ppWarehousePackageAvailableKg.toLocaleString()} kg disponibles en costales de Almacén; primero deben llegar a WIP.` : `PP: ${ppWipDoseRequiredKg.toFixed(2)} kg de costales/WIP + ${ppSiloRequiredKg.toFixed(2)} kg de silo${ppPreviouslyConsumedSiloKg > 0.005 ? ` · ${ppPreviouslyConsumedSiloKg.toFixed(2)} kg de silo ya consumidos` : ''}`}</span>
               <span>Aditivos escaneados: {totalScannedNonPpKg.toFixed(2)} / {nonPpRequiredKg.toFixed(2)} kg</span>
             </div>
           </section>
@@ -1494,15 +1517,15 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="text-base font-bold leading-snug text-foreground">{allWipAvailable ? 'Insumos disponibles para preparar' : 'Se requiere surtido de Almacén'}</h4>
-                      <Badge variant={allWipAvailable ? 'success' : 'warning'} className="shrink-0 px-2 py-0.5 text-xs font-bold">{allWipAvailable ? 'Listo para preparar' : 'Requiere surtido'}</Badge>
+                      <h4 className="text-base font-bold leading-snug text-foreground">{!hasFormulaIngredients ? 'Fórmula incompleta' : allWipAvailable ? 'Insumos disponibles para preparar' : 'Se requiere surtido de Almacén'}</h4>
+                      <Badge variant={hasFormulaIngredients && allWipAvailable ? 'success' : 'warning'} className="shrink-0 px-2 py-0.5 text-xs font-bold">{!hasFormulaIngredients ? 'Sin insumos configurados' : allWipAvailable ? 'Listo para preparar' : 'Requiere surtido'}</Badge>
                     </div>
                     <p className="mt-0.5 text-sm leading-relaxed text-foreground/90">
-                      {allWipAvailable ? 'El WIP cubre los insumos requeridos; el PP se completa con silos si queda faltante.' : 'Solicita a Almacén los insumos faltantes. Si hay costales completos de PP, se priorizan antes de consumir silo.'}
+                      {!hasFormulaIngredients ? 'Esta fórmula no tiene insumos definidos. Solicita a Administración de Extrusión revisar la receta antes de preparar.' : allWipAvailable ? 'El WIP cubre los insumos requeridos; el PP se completa con silos si queda faltante.' : 'Solicita a Almacén los insumos faltantes. El PP disponible debe recibirse por ODC antes de consumir silo.'}
                     </p>
                   </div>
                 </div>
-                {!allWipAvailable && (
+                {hasFormulaIngredients && !allWipAvailable && (
                   <Button
                     type="button"
                     size="sm"
@@ -1632,7 +1655,9 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
                         {isSiloItem ? (
                           <p className="mt-3 flex items-start gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
                             <Icon name="hub" size={18} className="mt-0.5 shrink-0" />
-                            {ppWipDoseRequiredKg.toFixed(2)} kg se toman de costales/WIP{ppSiloRequiredKg > 0.0005 ? ` y ${ppSiloRequiredKg.toFixed(2)} kg se alimentan desde silo` : ''}.
+                            {ppMustRequestFromWarehouse
+                              ? 'Hay costales de PP en Almacén: solicita su traslado por ODC y confírmalos en WIP antes de usar silo.'
+                              : `${ppWipDoseRequiredKg.toFixed(2)} kg se toman de costales/WIP${ppSiloRequiredKg > 0.0005 ? ` y ${ppSiloRequiredKg.toFixed(2)} kg se alimentan desde silo` : ''}.`}
                           </p>
                         ) : nextFifoSack ? (
                           <p className="mt-3 break-words rounded-lg border border-blue-500/30 bg-blue-500/10 p-2.5 text-sm font-semibold text-blue-800 dark:text-blue-200">
@@ -2086,7 +2111,7 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
               </Button>
               <Button
                 type="submit"
-                disabled={mutation.isPending || isValidatingContainerQr || loadingFormulas || loadingDetails || formulaDetailsError || !formulaId || (formulaColorOptions.length > 0 && !selectedColor) || !selectedExtruderId || availableExtruders.length === 0 || !hasLinkedActivePti || !isBatchBalanced || (nonPpRequiredKg > 0 && inputs.length === 0) || containerQrCodes.length !== containerCount || containerQrCodes.some((code) => !String(code || '').trim())}
+                disabled={mutation.isPending || isValidatingContainerQr || loadingFormulas || loadingDetails || formulaDetailsError || !formulaId || (formulaColorOptions.length > 0 && !selectedColor) || !selectedExtruderId || availableExtruders.length === 0 || !hasLinkedActivePti || !hasFormulaIngredients || !isBatchBalanced || (nonPpRequiredKg > 0 && inputs.length === 0) || containerQrCodes.length !== containerCount || containerQrCodes.some((code) => !String(code || '').trim())}
                 className="col-span-2 min-h-12 min-w-0 w-full gap-2 px-3 text-sm font-bold shadow-sm bg-primary text-primary-foreground hover:bg-primary/90 sm:col-span-1 sm:w-auto sm:px-6 lg:flex-1"
               >
                 {mutation.isPending ? (
@@ -2136,10 +2161,28 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
               </button>
             </div>
 
-            {/* Banner de Restricción Operativa */}
-            <div className="p-3 rounded-lg bg-primary/5 border border-primary/20 text-xs text-foreground/80 flex items-center gap-2">
-              <Icon name="info" size={16} className="text-primary shrink-0" />
-              <span>Esta estación solo reconoce <strong>QRs Hijos (-SN)</strong> con existencias activas en el área de Extrusión.</span>
+            {/* Guía operativa: la lista viene ordenada FIFO por el backend. */}
+            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <Icon name="info" size={18} className="text-primary mt-0.5 shrink-0" />
+                <div className="text-xs text-foreground/90 leading-relaxed">
+                  <strong className="block text-sm">Escanea en el orden indicado</strong>
+                  El orden de la lista ya respeta FIFO: usa primero el QR marcado como SIGUE. Los materiales surtidos por ODC aparecen identificados.
+                </div>
+              </div>
+              {targetMaterialForScan?.suggested_fifo_qr && (
+                <div className="rounded-lg bg-card border border-border px-3 py-2.5">
+                  <div className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground">Siguiente material por escanear</div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-mono text-xs font-bold text-foreground">{targetMaterialForScan.suggested_fifo_qr}</span>
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
+                      {targetMaterialForScan.fifo_qrs?.[0]?.source_type === 'ODC'
+                        ? `ODC${targetMaterialForScan.fifo_qrs[0]?.source_order_number ? ` · ${targetMaterialForScan.fifo_qrs[0].source_order_number}` : ''}`
+                        : 'WIP actual'}
+                    </Badge>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Alerta si el saco no cubre la totalidad faltante */}
@@ -2155,55 +2198,22 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
               </div>
             )}
 
-            {/* Banner de Prioridad FIFO si está disponible */}
-            {targetMaterialForScan?.suggested_fifo_qr && !recognizedChildQr && (
-              <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-in fade-in duration-150">
-                <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200 font-semibold min-w-0">
-                  <div className="p-1.5 bg-blue-500/20 text-blue-600 rounded-lg shrink-0">
-                    <Icon name="history" size={17} />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="text-[10px] uppercase font-bold text-blue-700 dark:text-blue-400 block tracking-wider">
-                      Saco Prioritario en Piso (FIFO):
-                    </span>
-                    <span className="font-mono font-bold text-foreground text-xs truncate block">
-                      {targetMaterialForScan.suggested_fifo_qr} {targetMaterialForScan.suggested_fifo_amount ? `(${targetMaterialForScan.suggested_fifo_amount} kg)` : ''}
-                    </span>
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    if (targetMaterialForScan.suggested_fifo_qr) {
-                      setScannedQrInput(targetMaterialForScan.suggested_fifo_qr);
-                      handleValidateChildQr(targetMaterialForScan.suggested_fifo_qr);
-                    }
-                  }}
-                  className="font-bold text-xs h-8 px-3 border-blue-400/60 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 shrink-0 shadow-xs"
-                >
-                  Usar este código
-                </Button>
-              </div>
-            )}
-
-            {/* Secuencia FIFO para cobertura total */}
-            {targetMaterialForScan?.fifo_qrs && targetMaterialForScan.fifo_qrs.length > 1 && !recognizedChildQr && (
+            {/* Secuencia guiada: solo lectura para evitar que se salte el FIFO. */}
+            {targetMaterialForScan?.fifo_qrs && targetMaterialForScan.fifo_qrs.length > 0 && !recognizedChildQr && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
-                  <span>Sacos disponibles en orden FIFO ({targetMaterialForScan.fifo_qrs.length} sacos):</span>
+                  <span>Orden de consumo ({targetMaterialForScan.fifo_qrs.length} QR disponibles)</span>
                 </div>
                 <div className="max-h-32 overflow-y-auto space-y-1 rounded-xl border border-border/60 bg-muted/20 p-1.5">
                   {targetMaterialForScan.fifo_qrs.map((sack: any, sIdx: number) => {
-                    const isCurrent = sack.qr_code === targetMaterialForScan.suggested_fifo_qr;
+                    const isCurrent = sIdx === 0;
                     return (
                       <div
                         key={sack.qr_code || sIdx}
-                        className={`flex items-center justify-between p-2 rounded-lg text-xs transition-colors ${
+                        className={`flex items-center justify-between gap-2 p-2 rounded-lg text-xs ${
                           isCurrent
-                            ? 'bg-blue-500/15 border border-blue-500/30 font-bold text-foreground'
-                            : 'hover:bg-muted/40 text-muted-foreground'
+                            ? 'bg-primary/10 border border-primary/30 font-bold text-foreground'
+                            : 'text-muted-foreground'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
@@ -2211,27 +2221,16 @@ export const MixingTerminalForm: React.FC<MixingTerminalFormProps> = ({
                             variant={isCurrent ? 'default' : 'outline'}
                             className="text-[9px] font-mono h-5 px-1.5 shrink-0"
                           >
-                            #{sIdx + 1}
+                            {isCurrent ? 'SIGUE' : `#${sIdx + 1}`}
                           </Badge>
-                          <span className="font-mono text-xs truncate">
-                            {sack.qr_code}
-                          </span>
-                          <span className="font-bold text-foreground shrink-0">
-                            ({sack.amount} kg)
-                          </span>
+                          <span className="font-mono text-xs truncate">{sack.qr_code}</span>
+                          <span className="font-bold text-foreground shrink-0">({sack.amount} kg)</span>
                         </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setScannedQrInput(sack.qr_code);
-                            handleValidateChildQr(sack.qr_code);
-                          }}
-                          className="h-6 px-2 text-[10px] font-bold text-primary hover:bg-primary/10 shrink-0"
-                        >
-                          {isCurrent ? 'Cargar Prioritario' : 'Cargar este'}
-                        </Button>
+                        <Badge variant="outline" className="shrink-0 text-[9px]">
+                          {sack.source_type === 'ODC'
+                            ? `ODC${sack.source_order_number ? ` · ${sack.source_order_number}` : ''}`
+                            : 'WIP'}
+                        </Badge>
                       </div>
                     );
                   })}

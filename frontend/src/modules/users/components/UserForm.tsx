@@ -30,6 +30,7 @@ const UserForm: React.FC<UserFormProps> = ({ user, roles = [], onClose }) => {
   const requestDeactMutation = useRequestDeactivationMutation();
   const deleteMutation = useDeleteUserMutation();
   const [isActionDialogOpen, setIsActionDialogOpen] = React.useState(false);
+  const [issuedCredential, setIssuedCredential] = React.useState<{ username: string; password: string } | null>(null);
 
   const form = useForm<UserFormValues>({
     resolver: zodResolver(userSchema),
@@ -50,7 +51,7 @@ const UserForm: React.FC<UserFormProps> = ({ user, roles = [], onClose }) => {
   const { user: currentUser } = useAuthStore();
   const roleCode = (currentUser?.role?.code || '').toUpperCase();
   const isGeneralAdmin = ['ADMIN', 'SUPERADMIN', 'ADMIN_GRAL', 'ADMIN_GENERAL'].includes(roleCode);
-  const isSupervisor = roleCode === 'SUPERVISOR' || roleCode.startsWith('SUPERVISOR_');
+  const isSupervisor = roleCode === 'SUPERVISOR' || roleCode.startsWith('SUPERVISOR_') || roleCode === 'SUP_ALM';
   const watchedFirstName = form.watch('nombres');
   const watchedLastName = form.watch('apellidos');
 
@@ -116,7 +117,14 @@ const UserForm: React.FC<UserFormProps> = ({ user, roles = [], onClose }) => {
         finalValues, 
         { 
           onSuccess: (data) => {
-            const isPending = data?.data?.status === 'PENDING';
+            const temporaryPassword = data?.temporaryPassword;
+            if (temporaryPassword) {
+              setIssuedCredential({ username: data?.user?.username || finalValues.username || '', password: temporaryPassword });
+              createMutation.reset();
+              form.reset();
+              return;
+            }
+            const isPending = data?.user?.status === 'PENDING';
             toast.success(isPending ? 'Usuario registrado y en espera de aprobación' : 'Usuario registrado exitosamente');
             onClose();
           },
@@ -398,6 +406,23 @@ const UserForm: React.FC<UserFormProps> = ({ user, roles = [], onClose }) => {
         </div>
       </div>
       
+      {issuedCredential && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="temporary-credential-title">
+          <section className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl">
+            <h4 id="temporary-credential-title" className="text-lg font-bold text-foreground">Acceso temporal del nuevo usuario</h4>
+            <p className="mt-2 text-sm text-muted-foreground">Compártela ahora con la persona. Esta contraseña solo se muestra una vez y deberá cambiarla al entrar.</p>
+            <label className="mt-4 block text-sm font-semibold" htmlFor="issued-temporary-password">Usuario</label>
+            <p className="mb-3 break-all rounded-md border border-border bg-muted px-3 py-2 font-mono">{issuedCredential.username}</p>
+            <label className="block text-sm font-semibold" htmlFor="issued-temporary-password">Contraseña temporal</label>
+            <input id="issued-temporary-password" className="mt-1 min-h-11 w-full rounded-md border border-border bg-background px-3 font-mono text-base text-foreground" readOnly autoComplete="off" value={issuedCredential.password} />
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button type="button" className="min-h-11 rounded-md border border-border px-4 font-semibold" onClick={async () => { try { await navigator.clipboard.writeText(issuedCredential.password); toast.success('Contraseña copiada. Compártela en privado.'); } catch { toast.error('No se pudo copiar. Entrégala ahora antes de cerrar.'); } }}>Copiar contraseña</button>
+              <button type="button" className="min-h-11 rounded-md bg-primary px-4 font-semibold text-primary-foreground" onClick={() => { setIssuedCredential(null); createMutation.reset(); onClose(); }}>Cerrar y borrar de pantalla</button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {isEdit && user && (
         <MasterDataActionDialog
           open={isActionDialogOpen}

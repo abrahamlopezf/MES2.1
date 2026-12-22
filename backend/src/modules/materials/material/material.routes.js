@@ -9,14 +9,6 @@ const permissionMiddleware = require('../../../middlewares/permission.middleware
 
 router.use(authMiddleware);
 
-const requireWarehouseAdministrator = (req, res, next) => {
-  const role = req.user?.role;
-  const roleCode = String(typeof role === 'string' ? role : role?.code || '').trim().toUpperCase();
-  const roleName = String(typeof role === 'object' ? role?.name || '' : '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
-  if (['SUPERADMIN', 'ADMIN_ALM', 'ADMIN_ALMACEN'].includes(roleCode) || roleName === 'ADMINISTRADOR DE ALMACEN') return next();
-  return res.status(403).json({ success: false, message: 'Solo el Administrador de Almacén puede editar materiales.' });
-};
-
 // Endpoints de Búsqueda y Lectura
 router.get('/', validateRequest(schema.searchSchema, 'query'), asyncHandler(controller.search));
 router.get('/rankings', asyncHandler(async (req, res) => {
@@ -32,13 +24,13 @@ router.post('/', permissionMiddleware('materials.create', 'masterdata.create'), 
 // al administrador de Almacén. La validación de permisos frontend no es suficiente.
 router.patch(
   '/:uuid',
-  requireWarehouseAdministrator,
+  permissionMiddleware('materials.update'),
   validateRequest(schema.updateSchema),
   asyncHandler(controller.update)
 );
 
 // Soft Delete y Restore
 router.delete('/:uuid', permissionMiddleware('materials.delete', 'masterdata.delete'), asyncHandler(controller.remove));
-router.patch('/:uuid/restore', requireWarehouseAdministrator, asyncHandler(controller.restore));
+router.patch('/:uuid/restore', permissionMiddleware('materials.update'), asyncHandler(controller.restore));
 
 module.exports = router;

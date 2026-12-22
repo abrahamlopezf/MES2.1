@@ -51,14 +51,14 @@ const isEnvironmentFile = (name) => name === '.env' || name.startsWith('.env.');
 const isPlaceholderExample = (line) => /(?:fake[_-]?(?:user|pass|token)|fake:fake|user:pass|u:p|ep-(?:dummy|fake|test|example|inherited)|example\.(?:com|net|org)|invalid\.example)/i.test(line);
 const isRealEnvironmentFile = (name) => isEnvironmentFile(name) && name !== '.env.example' && !name.endsWith('.example');
 
-function walkCodeFiles(dir, list = []) {
+function walkCodeFiles(dir, root = ROOT, list = []) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry.name)) continue;
-      walkCodeFiles(path.join(dir, entry.name), list);
+      walkCodeFiles(path.join(dir, entry.name), root, list);
     } else {
-      const rel = path.relative(ROOT, path.join(dir, entry.name)).replace(/\\/g, '/');
+      const rel = path.relative(root, path.join(dir, entry.name)).replace(/\\/g, '/');
       const name = path.basename(rel);
       if (rel.endsWith('package-lock.json') || rel.endsWith('.dump') || rel.endsWith('.pdf')) continue;
       if (SCANNABLE_EXTENSIONS.test(rel) || isEnvironmentFile(name)) {
@@ -69,19 +69,22 @@ function walkCodeFiles(dir, list = []) {
   return list;
 }
 
-function runSecurityScan() {
+function runSecurityScan(rootDirectory = ROOT) {
+  const root = path.resolve(rootDirectory);
   const findings = [];
-  const files = walkCodeFiles(ROOT);
+  const files = walkCodeFiles(root, root);
 
   // Ignore rules do not remove an artifact that is already tracked. Report
   // these separately from the content scan so a clean scan cannot hide them.
   let trackedFiles = [];
-  try {
-    trackedFiles = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
-      .split('\0')
-      .filter(Boolean);
-  } catch {
-    // Source archives without Git metadata still receive the content scan.
+  if (fs.existsSync(path.join(root, '.git'))) {
+    try {
+      trackedFiles = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+        .split('\0')
+        .filter(Boolean);
+    } catch {
+      // Source archives with invalid Git metadata still receive the content scan.
+    }
   }
   for (const rel of trackedFiles) {
     const baseName = path.basename(rel);
@@ -96,7 +99,7 @@ function runSecurityScan() {
   }
 
   for (const rel of files) {
-    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
     const lines = content.split(/\r?\n/);
     lines.forEach((line, idx) => {
       for (const rule of SECRET_RULES) {
@@ -114,7 +117,7 @@ function runSecurityScan() {
   }
 
   // Verificar que backend/.env no tenga DATABASE_URL o REMOTE_DATABASE_URL apuntando a un servidor remoto
-  const backendEnvPath = path.join(ROOT, 'backend', '.env');
+  const backendEnvPath = path.join(root, 'backend', '.env');
   if (fs.existsSync(backendEnvPath)) {
     const envLines = fs.readFileSync(backendEnvPath, 'utf8').split(/\r?\n/);
     envLines.forEach((line, idx) => {

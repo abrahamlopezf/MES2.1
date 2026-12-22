@@ -25,6 +25,7 @@ import { useAuthStore } from '@/store/authStore';
 import { canViewCosts } from '@/utils/authHelpers';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { TransferMixContainerPayload } from '../../types/extrusion.types';
+import { hasAllowedQueueAction } from '../../domain/queueActionAccess';
 
 export interface ExtrusionBoardPresenterProps {
   queues: MachineQueueGroup[];
@@ -56,6 +57,8 @@ export interface ExtrusionBoardPresenterProps {
   onPurgeWeightKgChange: (val: string) => void;
   remnantWeightKg: string;
   onRemnantWeightKgChange: (val: string) => void;
+  switchNotes: string;
+  onSwitchNotesChange: (value: string) => void;
   remainingMixDisposition: 'WIP' | 'SCRAP_ESPECIAL' | '';
   onRemainingMixDispositionChange: (value: 'WIP' | 'SCRAP_ESPECIAL' | '') => void;
   estimatedTransitionScrapKg: number;
@@ -215,7 +218,8 @@ const FormulaQueueGroups: React.FC<FormulaQueueGroupsProps> = ({
         );
         const containers = (
           <div className="space-y-3 border-t border-border p-3 sm:p-4">
-            {(firstWaitingBatch?.length || 0) > 1 && firstWaiting && !activeBatchAlreadyInGroup && (
+            {(firstWaitingBatch?.length || 0) > 1 && firstWaiting && !activeBatchAlreadyInGroup
+              && hasAllowedQueueAction(firstWaiting.queue, 'SWITCH_QUEUE', 'POST /queue/switch') && (
               <Button
                 type="button"
                 variant="secondary"
@@ -252,14 +256,15 @@ const FormulaQueueGroups: React.FC<FormulaQueueGroupsProps> = ({
                 {queue.last_transfer && <p className="mt-2 rounded-md border border-primary/20 bg-primary/5 p-2 text-sm font-semibold text-muted-foreground">Último traslado: {queue.last_transfer.from_extruder_name || `Extrusora ${queue.last_transfer.from_extruder_id}`} → {queue.last_transfer.to_extruder_name || `Extrusora ${queue.last_transfer.to_extruder_id}`}</p>}
 
                 <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                  {status === 'PAUSADA' && (
+                  {status === 'PAUSADA' && hasAllowedQueueAction(queue, 'SWITCH_QUEUE', 'POST /queue/switch') && (
                     <QrScannerButton
                       title={`Escanear QR de ${queue.consumption_order_qr_id} para reanudar`}
                       onScan={(code) => onScanPausedQr(code, queue)}
                     />
                   )}
                   {autoContinuesWithActive && <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm font-semibold text-emerald-800 dark:text-emerald-200">Este contenedor pertenece a la mezcla dividida activa y se procesará automáticamente al terminar el actual.</p>}
-                  {status === 'EN_ESPERA' && !autoContinuesWithActive && (
+                  {status === 'EN_ESPERA' && !autoContinuesWithActive
+                    && hasAllowedQueueAction(queue, 'SWITCH_QUEUE', 'POST /queue/switch') && (
                     <Button
                       variant="secondary"
                       onClick={() => onOpenSwitchModal(queue, machineQueue.active)}
@@ -269,7 +274,9 @@ const FormulaQueueGroups: React.FC<FormulaQueueGroupsProps> = ({
                       Priorizar / Activar
                     </Button>
                   )}
-                  {status === 'EN_ESPERA' && onTransferContainer && <Button type="button" variant="outline" onClick={() => onTransferContainer(queue, machineQueue.machine.id)} className="min-h-12 w-full whitespace-normal text-base font-bold sm:w-auto"><RefreshCw className="mr-2 h-4 w-4" />Transferir a otra extrusora</Button>}
+                  {status === 'EN_ESPERA' && onTransferContainer
+                    && hasAllowedQueueAction(queue, 'TRANSFER_CONTAINER', 'POST /queue/transfer-container')
+                    && <Button type="button" variant="outline" onClick={() => onTransferContainer(queue, machineQueue.machine.id)} className="min-h-12 w-full whitespace-normal text-base font-bold sm:w-auto"><RefreshCw className="mr-2 h-4 w-4" />Transferir a otra extrusora</Button>}
                   {onOpenContainerQr && (
                     <Button
                       type="button"
@@ -346,6 +353,8 @@ export const ExtrusionBoardPresenter: React.FC<ExtrusionBoardPresenterProps> = (
   onPurgeWeightKgChange,
   remnantWeightKg,
   onRemnantWeightKgChange,
+  switchNotes,
+  onSwitchNotesChange,
   remainingMixDisposition,
   onRemainingMixDispositionChange,
   estimatedTransitionScrapKg,
@@ -715,6 +724,18 @@ export const ExtrusionBoardPresenter: React.FC<ExtrusionBoardPresenterProps> = (
                 No se registrará merma de transición porque no hay otra mezcla activa que interrumpir.
               </p>
             ) : null}
+
+            {activeQueue && activeQueue.id !== targetQueue.id && (
+              <label className="block space-y-1 text-sm font-bold">
+                Notas de transición (opcional)
+                <Input
+                  value={switchNotes}
+                  onChange={(event) => onSwitchNotesChange(event.target.value)}
+                  maxLength={500}
+                  placeholder="Referencia de lote o contexto de la transición"
+                />
+              </label>
+            )}
 
             {/* Botones de Acción */}
             <div className="flex items-center justify-end gap-3 pt-2">

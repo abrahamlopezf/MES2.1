@@ -45,7 +45,7 @@ const isSupervisor = (user) => {
   if (!user) return false;
   const code = (typeof user?.role === 'string' ? user.role : (user?.role?.code || user?.role?.name || '')).toUpperCase();
   const name = (user?.role?.name || '').toUpperCase();
-  return code.startsWith('SUPERVISOR') || name.includes('SUPERVISOR');
+  return code.startsWith('SUPERVISOR') || code === 'SUP_ALM' || name.includes('SUPERVISOR');
 };
 
 const isAreaAdmin = (user) => {
@@ -79,7 +79,7 @@ const getUserAreaId = (user) => {
     user?.role?.area?.id ||
     (['ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXTRUSION'].includes(user?.role?.code) ? 2 : null) ||
     (['ADMIN_TELARES', 'ADMIN_TEL', 'SUPERVISOR_TELARES'].includes(user?.role?.code) ? 3 : null) ||
-    (['ADMIN_ALM', 'ADMIN_ALMACEN', 'SUPERVISOR'].includes(user?.role?.code) ? 1 : null) ||
+    (['ADMIN_ALM', 'ADMIN_ALMACEN', 'SUPERVISOR', 'SUP_ALM'].includes(user?.role?.code) ? 1 : null) ||
     null
   );
 };

@@ -20,6 +20,7 @@ export class ResolveQrCommand {
 export interface SubmitReceptionRequest {
   qrCode: string;
   materialId: number;
+  unitId: number;
   quantity: number;
   presentationQuantity: number;
   presentationUnit: string;
@@ -30,6 +31,23 @@ export interface SubmitReceptionRequest {
   unitCost?: number;
   totalCost?: number;
 }
+
+export const toReceptionApiPayload = (request: SubmitReceptionRequest) => ({
+  qr_code_value: request.qrCode,
+  material_id: request.materialId,
+  location_id: request.rack,
+  unit_id: request.unitId,
+  quantity: Number(request.quantity),
+  presentation_quantity: Number(request.presentationQuantity),
+  presentation_unit: request.presentationUnit,
+  supplier_id: request.supplierId
+    ? (String(request.supplierId).startsWith('NEW:') ? request.supplierId : Number(request.supplierId))
+    : null,
+  notes: request.observations,
+  folio: request.folio,
+  unit_cost: request.unitCost,
+  total_cost: request.totalCost,
+});
 
 export class SubmitReceptionCommand {
   type = 'SUBMIT_RECEPTION_COMMAND';

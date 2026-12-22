@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getShiftDateForInstant } = require('../src/modules/extrusion/services/shiftBalance');
+const { getShiftForInstant } = require('../src/modules/extrusion/services/shiftPolicy');
 
 const enabled = process.env.RUN_EXTRUSION_LOCAL_INTEGRATION === '1';
 
@@ -12,9 +12,10 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
   const service = require('../src/modules/extrusion/extrusion.service');
   const { fetchQueueOutputSnapshots, persistQueueOutputSnapshot } = require('../src/modules/extrusion/services/queueOutputSnapshot.service');
   const { sequelize } = models;
+  const { verifyDisposableTestTarget } = require('../src/config/dbGuard');
   const previousTransaction = sequelize.transaction;
 
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(sequelize.config.host), 'La prueba solo puede usar PostgreSQL local.');
+  await verifyDisposableTestTarget(sequelize);
   sequelize.options.logging = false;
 
   try {
@@ -23,20 +24,38 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
     assert.ok(Array.isArray(queueBoard) && queueBoard.length > 0);
     assert.ok(queueBoard.every((machine) => Array.isArray(machine.waiting) && Array.isArray(machine.paused)));
 
-    const user = await models.User.findOne({ where: { is_active: true }, attributes: ['id'] });
+    const user = await models.User.findOne({
+      where: { username: 'qa_supervisor_extrusion', is_active: true },
+      include: [{ model: models.Role, as: 'role', attributes: ['code', 'area_id'], required: true }],
+      attributes: ['id'],
+    });
     const batch = await models.QrBatch.findOne({ attributes: ['id'] });
     const extrusionArea = await models.Area.findOne({ where: { code: 'EXTRUSION' }, attributes: ['id'] });
     const machine = await models.Extruder.findOne({ where: { id: 4, is_active: true, status: 'ACTIVE', is_dynamic_member: true } });
     const formula = await models.Formula.findOne({
-      where: { id: 16, is_active: true },
-      include: [{ model: models.PtiProduct, as: 'ptiProducts', where: { id: 20, is_active: true }, required: true }],
+      where: { code: 'F-EXT-CUSTOM-TEST_ONLY-EXT_RED', is_active: true },
+      include: [{ model: models.PtiProduct, as: 'ptiProducts', where: { code: 'TEST_ONLY_PTI_EXT_RED', is_active: true }, required: true }],
     });
-    const nextPti = await models.PtiProduct.findByPk(12, { attributes: ['id', 'code', 'color', 'formula_id', 'is_active'] });
+    const nextFormula = await models.Formula.findOne({
+      where: { code: 'F-EXT-VERDE-OPT', is_active: true },
+      include: [{ model: models.PtiProduct, as: 'ptiProducts', where: { code: 'PTI-CINTA-006', is_active: true }, required: true }],
+    });
 
-    assert.ok(user && batch && extrusionArea && machine && formula?.ptiProducts?.length && nextPti?.is_active, 'Faltan catálogos locales para construir la prueba aislada.');
+    assert.ok(user && user.role?.code === 'SUPERVISOR_EXTRUSION' && batch && extrusionArea && machine && formula?.ptiProducts?.length && nextFormula?.ptiProducts?.length, 'Faltan catálogos o el usuario sintético Supervisor de Extrusión para construir la prueba aislada.');
     const activeQueueCount = await models.ExtruderQueue.count({ where: { extruder_id: machine.id, status: 'ACTIVA' } });
     if (activeQueueCount > 0) {
       t.skip(`Extrusora ${machine.id} ya tiene una mezcla activa en la base local; la prueba no debe intervenir datos operativos.`);
+      return;
+    }
+    const openSessionCount = await models.ExtrusionShiftSession.count({ where: { status: 'ABIERTO' } });
+    if (openSessionCount > 0) {
+      t.skip('QA desechable ya contiene un turno abierto; la suite no debe intervenirlo.');
+      return;
+    }
+    const schedule = await service.getExtrusionShiftSchedule({ includeNextCode: false });
+    const scheduledShift = getShiftForInstant({ now: new Date(), schedule });
+    if (!scheduledShift) {
+      t.skip('No hay un turno programado activo para preparar una sesión sintética válida.');
       return;
     }
 
@@ -63,6 +82,13 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             (error) => error.statusCode === 409 && /no tiene preparaciones, producción ni registros de PTI/i.test(error.message),
             'No debe cerrarse una merma si la extrusora no trabajó en el turno seleccionado.',
           );
+          const shiftSession = await service.openExtrusionShiftSession({
+            shift_date: scheduledShift.shift_date,
+            shift_code: scheduledShift.shift_code,
+            user,
+          });
+          assert.ok(shiftSession?.id, 'La precondición debe abrir un turno válido con un supervisor autorizado.');
+          const shiftCode = shiftSession.shift_code;
           const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
           let serial = Date.now() * 1000;
           const createQr = (tag, purpose) => models.QrCode.create({
@@ -98,15 +124,16 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             consumption_order_qr_id: mixQr.qr_code,
             formula_id: formula.id,
             status: 'ACTIVA',
+            shift_session_id: shiftSession.id,
             priority: 2,
             is_silo_kit: false,
             notes: 'Fixture QA revertido',
           }, { transaction });
           const originalPti = await models.PtiProduct.findByPk(formula.ptiProducts[0].id, { transaction });
-          const changedPti = await models.PtiProduct.findByPk(nextPti.id, { transaction });
+          const changedPti = nextFormula.ptiProducts[0];
           const originalColor = String(originalPti.color || '').trim();
           const changedColor = String(changedPti.color || '').trim();
-          assert.ok(originalColor && changedColor && originalColor.toLowerCase() !== changedColor.toLowerCase(), 'La fórmula debe tener dos PTI de color distinto para comprobar el cambio.');
+          assert.ok(originalColor && changedColor && originalColor.toLowerCase() !== changedColor.toLowerCase(), 'Las fórmulas de la transición deben representar colores distintos.');
           await persistQueueOutputSnapshot(sequelize, activeQueue.id, originalPti, transaction);
 
           const createRack = (qr, tag, overrides = {}) => models.PtiRack.create({
@@ -135,6 +162,7 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             unit_weight_kg: 5,
             scrap_weight_kg: 1,
             mixture_qr: mixQr.qr_code,
+            shift_session_id: shiftSession.id,
             userId: user.id,
           });
           const compatibleAfter = await models.PtiRack.findByPk(compatibleRack.id, { transaction });
@@ -152,9 +180,7 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
           if (Number(formula.expected_yield_pieces) > 0) {
             assert.equal(Number(entrySnapshot.standard_unit_weight_kg), Number((Number(entrySnapshot.net_weight_kg) / Number(entrySnapshot.pieces)).toFixed(6)), 'El registro debe congelar el peso unitario usado para ese ingreso PTI.');
           }
-          const cdmxHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
-          const currentShiftCode = cdmxHour < 6 || cdmxHour >= 22 ? 'TURNO_3' : cdmxHour < 14 ? 'TURNO_1' : 'TURNO_2';
-          const shiftActivity = await service.getExtrusionShiftActivity({ shift_date: getShiftDateForInstant(new Date()), shift_code: currentShiftCode }, { transaction });
+          const shiftActivity = await service.getExtrusionShiftActivity({ shift_date: shiftSession.shift_date, shift_code: shiftCode }, { transaction });
           const usedMachine = shiftActivity.used_extruders.find((item) => Number(item.id) === Number(machine.id));
           assert.ok(usedMachine && usedMachine.production_entries > 0, 'El filtro por turno debe detectar la extrusora que registró PTI.');
 
@@ -165,6 +191,7 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
               quantity: 1,
               unit_weight_kg: 5,
               mixture_qr: mixQr.qr_code,
+              shift_session_id: shiftSession.id,
               userId: user.id,
             }),
             (error) => error.statusCode === 409 && /PTI|producto|color/i.test(error.message),
@@ -182,6 +209,7 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             quantity: 2,
             unit_weight_kg: 5,
             mixture_qr: mixQr.qr_code,
+            shift_session_id: shiftSession.id,
             userId: user.id,
           });
           assert.equal(overflowResult.racks.reduce((sum, item) => sum + Number(item.pieces_added || 0), 0), 2, 'Las piezas deben distribuirse entre racks compatibles.');
@@ -195,18 +223,14 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             assert.ok(Number(rackItem.current_quantity || 0) <= Number(rackItem.max_capacity || 100), `El rack ${rackItem.rack_code} no debe superar su capacidad.`);
           }
 
-          // Simular que el supervisor cambia el PTI/color de salida de la
-          // misma fórmula antes de preparar el siguiente contenedor.
-          originalPti.formula_id = null;
-          await originalPti.save({ transaction });
-          changedPti.formula_id = formula.id;
-          await changedPti.save({ transaction });
+          // Seleccionar la segunda fórmula compatible sin modificar el catálogo.
           const nextQueue = await service.enqueueMix({
             extruder_id: machine.id,
             consumption_order_qr_id: nextMixQr.qr_code,
-            formula_id: formula.id,
+            formula_id: nextFormula.id,
+            shift_session_id: shiftSession.id,
             priority: 1,
-            notes: 'Fixture QA revertido; misma fórmula y nuevo color.',
+            notes: 'Fixture QA revertido; fórmula compatible y color distinto.',
             transaction,
           });
           const outputSnapshots = await fetchQueueOutputSnapshots(sequelize, [activeQueue.id, nextQueue.id], transaction);
@@ -219,18 +243,22 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             extruder_id: machine.id,
             target_queue_id: nextQueue.id,
             purge_percentage: 0,
+            purge_weight_kg: 0.25,
+            remnant_weight_kg: 4,
             remaining_mix_disposition: 'WIP',
             scrap_items: [
               { category: 'MEZCLA_ANTERIOR', estimated_weight_kg: 0.25, color: originalColor },
               { category: 'MEZCLA_NUEVA', estimated_weight_kg: 0.25, color: changedColor },
             ],
-            shift_code: 'QA',
+            shift_code: shiftCode,
+            shift_session_id: shiftSession.id,
             notes: 'Cambio de mezcla QA; reversible.',
             userId: user.id,
           });
           assert.equal(transition.active_queue.id, nextQueue.id, 'La mezcla entrante debe quedar activa.');
           assert.equal(transition.paused_queue.status, 'CANCELADA', 'El saldo anterior elegido para WIP debe liberar sus QRs de la cola.');
-          assert.equal(Number(transition.paused_queue.formula_id), Number(transition.active_queue.formula_id), 'El cambio de color debe conservar la misma fórmula base.');
+          assert.equal(Number(transition.paused_queue.formula_id), Number(formula.id));
+          assert.equal(Number(transition.active_queue.formula_id), Number(nextFormula.id));
           const releasedMix = await models.TraceableItem.findByPk(mixItem.id, { transaction });
           assert.equal(releasedMix.status, 'DISPONIBLE', 'El QR del saldo anterior debe quedar disponible para WIP/reencolado.');
           assert.ok(Number(releasedMix.quantity_current) > 0, 'La liberación a WIP debe conservar el saldo del QR.');
@@ -238,6 +266,7 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
             extruder_id: machine.id,
             consumption_order_qr_id: mixQr.qr_code,
             formula_id: formula.id,
+            shift_session_id: shiftSession.id,
             priority: 1,
             notes: 'Reencolado del QR liberado a WIP para QA; reversible.',
             transaction,
@@ -245,11 +274,11 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
           assert.equal(requeuedMix.status, 'EN_ESPERA', 'El QR liberado a WIP debe poder reencolarse después.');
           assert.ok(transition.transition?.id, 'El cambio debe crear una transición auditable.');
           assert.equal(transition.scrap_logged.length, 2, 'La transición debe clasificar merma de mezcla anterior y nueva.');
-          assert.deepEqual(transition.scrap_logged.map((log) => log.color), [originalColor, changedColor], 'La auditoría debe conservar ambos colores aunque la fórmula sea la misma.');
-          const scrapHistory = await service.getScrapLogs({ extruder_id: machine.id, shift_code: 'QA', limit: 200 }, { transaction });
+          assert.deepEqual(transition.scrap_logged.map((log) => log.color), [originalColor, changedColor], 'La auditoría debe conservar los colores de ambas fórmulas.');
+          const scrapHistory = await service.getScrapLogs({ extruder_id: machine.id, shift_code: shiftCode, limit: 200 }, { transaction });
           const transitionHistory = scrapHistory.filter((log) => Number(log.transition_id) === Number(transition.transition.id));
           assert.equal(transitionHistory.length, 2, 'La vista de historial debe mantener un registro separado por mezcla/color.');
-          const incomingMixHistory = await service.getScrapLogs({ mixture_qr: nextMixQr.qr_code, shift_code: 'QA' }, { transaction });
+          const incomingMixHistory = await service.getScrapLogs({ mixture_qr: nextMixQr.qr_code, shift_code: shiftCode }, { transaction });
           assert.equal(incomingMixHistory.length, 2, 'El historial por QR debe encontrar por separado ambas clasificaciones de la transición.');
           assert.equal(incomingMixHistory.filter((log) => log.category === 'MEZCLA_NUEVA').length, 1, 'La mezcla entrante debe conservar su propia clasificación.');
           assert.equal(incomingMixHistory[0].transition.toQueue.output_pti_color, changedColor, 'El detalle debe usar el color congelado del PTI seleccionado, no todos los colores de la fórmula.');
@@ -264,9 +293,9 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
 
           const specialScrapQr = await createQr('MIX-C', 'PREPARED_MIX');
           const specialScrapTrace = await models.TraceableItem.create({
-            qr_code_id: nextMixQr.id,
+            qr_code_id: specialScrapQr.id,
             item_type: 'PREPARED_MIX',
-            product_name: formula.name,
+            product_name: nextFormula.name,
             origin_area_id: extrusionArea.id,
             current_area_id: extrusionArea.id,
             quantity_initial: 5,
@@ -279,25 +308,40 @@ test('cola, ingreso compatible/incompatible a rack y cambio de mezcla (fixtures 
           const specialScrapQueue = await models.ExtruderQueue.create({
             extruder_id: machine.id,
             consumption_order_qr_id: specialScrapQr.qr_code,
-            formula_id: formula.id,
+            formula_id: nextFormula.id,
             status: 'EN_ESPERA',
+            shift_session_id: shiftSession.id,
             priority: 1,
             is_silo_kit: false,
             notes: 'Fixture QA para disposición SCRAP_ESPECIAL; revertido.',
           }, { transaction });
           await persistQueueOutputSnapshot(sequelize, specialScrapQueue.id, changedPti, transaction);
-          const specialDisposition = await service.switchQueuePriority({
+          const activatedSpecialMix = await service.switchQueuePriority({
             extruder_id: machine.id,
             target_queue_id: specialScrapQueue.id,
             purge_percentage: 0,
+            purge_weight_kg: 0.25,
+            shift_code: shiftCode,
+            shift_session_id: shiftSession.id,
+            notes: 'Activación de mezcla sintética para probar disposición de saldo; reversible.',
+            userId: user.id,
+          });
+          assert.equal(activatedSpecialMix.active_queue.status, 'ACTIVA');
+          const specialDisposition = await service.switchQueuePriority({
+            extruder_id: machine.id,
+            target_queue_id: requeuedMix.id,
+            purge_percentage: 0,
+            purge_weight_kg: 0.25,
+            remnant_weight_kg: 5,
             remaining_mix_disposition: 'SCRAP_ESPECIAL',
-            shift_code: 'QA',
-            notes: 'Prueba de saldo enviado a scrap especial; reversible.',
+            shift_code: shiftCode,
+            shift_session_id: shiftSession.id,
+            notes: 'Prueba de saldo pesado y enviado a scrap especial; reversible.',
             userId: user.id,
           });
           assert.equal(specialDisposition.displaced_container_disposition, 'SCRAP_ESPECIAL');
-          assert.equal(specialDisposition.scrap_logged.some((log) => log.category === 'SCRAP_ESPECIAL' && Number(log.estimated_weight_kg) === 5 && log.actual_weight_kg == null), true, 'El saldo debe quedar en un registro separado de scrap especial pendiente de pesaje real.');
-          assert.equal((await models.ExtruderQueue.findByPk(nextQueue.id, { transaction })).status, 'COMPLETADA', 'La cola del contenedor dispuesto como scrap no debe quedarse activa.');
+          assert.equal(specialDisposition.scrap_logged.some((log) => log.category === 'SCRAP_ESPECIAL' && Number(log.estimated_weight_kg) === 5 && Number(log.actual_weight_kg) === 5), true, 'El saldo pesado debe quedar en un registro separado de scrap especial.');
+          assert.equal((await models.ExtruderQueue.findByPk(specialScrapQueue.id, { transaction })).status, 'COMPLETADA', 'La cola del contenedor dispuesto como scrap debe quedar completada.');
           assert.equal((await models.TraceableItem.findByPk(specialScrapTrace.id, { transaction })).status, 'CONSUMIDO', 'El QR del saldo convertido en scrap debe quedar consumido.');
 
           throw rollbackMarker;

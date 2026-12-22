@@ -15,7 +15,9 @@ const router = express.Router();
 router.use(authMiddleware);
 
 router.use((req, res, next) => {
-  if (isSupervisor(req.user)) {
+  const isWarehouseSupervisor = String(req.user?.role?.code || '').toUpperCase() === 'SUP_ALM'
+    && Number(req.user?.role?.area_id) === 1;
+  if (isSupervisor(req.user) && !isWarehouseSupervisor) {
     return res.status(403).json({
       success: false,
       message: 'Los supervisores no tienen acceso a la administración de usuarios.',

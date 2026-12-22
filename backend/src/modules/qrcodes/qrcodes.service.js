@@ -1102,15 +1102,9 @@ const lookup = async (qr_code, currentUser) => {
 
   if (canManageAllAreas(currentUser)) return result;
 
-  const areaCodeById = {
-    1: 'ALMACEN',
-    2: 'EXTRUSION',
-    3: 'TELARES',
-    4: 'LAMINADO',
-    5: 'GLOBO',
-    6: 'CORTE',
-  };
-  const userAreaCode = areaCodeById[Number(getUserAreaId(currentUser))];
+  // Use the area resolved from the authenticated role record. Area IDs vary
+  // between disposable catalogs and must not be interpreted through a static map.
+  const userAreaCode = normalizeAreaCode(currentUser?.area || currentUser?.role?.area || null);
   const qrAreaCode = normalizeAreaCode(
     result?.operational_routing?.current_stage || result?.qr?.assigned_area?.code || result?.qr?.assigned_area?.name
   );

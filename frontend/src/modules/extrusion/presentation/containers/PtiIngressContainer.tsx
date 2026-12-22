@@ -12,6 +12,7 @@ import {
   useCreatePtiRackMutation,
   useExtrusionValuationQuery,
   useUpdatePtiRackPriceMutation,
+  useWeighPtiRackMutation,
   usePtiProductsQuery,
   useExtrusionWipQuery,
   useDispatchPtiRackToWarehouseMutation,
@@ -59,6 +60,7 @@ export const PtiIngressContainer: React.FC = () => {
   const scanMutation = useScanRackPtiMutation();
   const createRackMutation = useCreatePtiRackMutation();
   const updatePriceMutation = useUpdatePtiRackPriceMutation();
+  const weighPtiRackMutation = useWeighPtiRackMutation();
   const dispatchWarehouseMutation = useDispatchPtiRackToWarehouseMutation();
   const saleExitMutation = useRegisterPtiSaleExitMutation();
   const roleCode = String(typeof user?.role === 'string' ? user.role : (user?.role?.code || user?.role?.name) || '').toUpperCase();
@@ -109,14 +111,28 @@ export const PtiIngressContainer: React.FC = () => {
   };
   const defaultRackLocation = String(user?.area?.name || user?.role?.area?.name || 'Extrusión');
 
-  const handleUpdateRackPrice = async (rackId: number, payload: { unit_price?: number; unit_weight_kg?: number | null }) => {
+  const handleUpdateRackPrice = async (rackId: number, payload: { unit_price?: number }) => {
     try {
       await updatePriceMutation.mutateAsync({ rackId, payload });
-      toast.success('Precio y peso del Rack actualizados con éxito.');
+      toast.success('Precio del rack actualizado.');
       refetchRacks();
       if (canViewCosts) refetchValuation();
     } catch (error: any) {
       const msg = error.friendlyMessage || error.response?.data?.message || 'Error al actualizar el rack.';
+      toast.error(msg);
+      throw error;
+    }
+  };
+
+  const handleWeighPtiRack = async (rackId: number, payload: { gross_weight_kg: number; rack_tare_weight_kg: number }) => {
+    try {
+      const result = await weighPtiRackMutation.mutateAsync({ rackId, payload });
+      toast.success(`Pesaje registrado: ${Number(result.material_net_weight_kg).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg netos para ${result.quantity_spools} carretes.`);
+      refetchRacks();
+      refetchExtrusionWip();
+      return result;
+    } catch (error: any) {
+      const msg = error.friendlyMessage || error.response?.data?.message || 'No se pudo registrar el pesaje del rack.';
       toast.error(msg);
       throw error;
     }
@@ -222,7 +238,7 @@ export const PtiIngressContainer: React.FC = () => {
   }, [selectedFormula]);
 
   // Punto 5: Peso unitario del rack y cálculo de piezas desde báscula
-  const rackUnitWeight = Number(selectedPtiProduct?.unit_weight_kg) || 0;
+  const rackUnitWeight = Number(selectedPtiProduct?.net_unit_weight_kg) || 0;
   const expectedPtiRoute = selectedPtiProduct?.telares_subarea_code === 'TELARES_BANDA'
     || (!selectedPtiProduct?.telares_subarea_code && Number(selectedExtruderId) === 1)
     ? 'TELARES_BANDA'
@@ -248,22 +264,13 @@ export const PtiIngressContainer: React.FC = () => {
       ? { rackCode: target.rack_code, pieces: Math.max(0, Number(target.max_capacity || 100) - Number(target.current_quantity || 0)) }
       : { rackCode: null, pieces: 100 };
   }, [racks, selectedPtiProduct, expectedPtiRoute]);
-  const computedPiecesFromScale = useMemo(() => {
-    const w = Number(scaleWeightKg);
-    if (isNaN(w) || w <= 0) return 0;
-    return rackUnitWeight > 0 ? Math.max(1, Math.round(w / rackUnitWeight)) : 0;
-  }, [scaleWeightKg, rackUnitWeight]);
-
+  const hasConfirmedPtiUnitWeight = rackUnitWeight > 0;
+  const hasServerEstimatedPieces = ingressMode === 'WEIGHT' && hasConfirmedPtiUnitWeight;
   const pieces = ingressMode === 'FULL_RACK'
     ? (fullRackTarget?.pieces || 0)
-    : ingressMode === 'WEIGHT'
-      ? (rackUnitWeight > 0 ? computedPiecesFromScale : Number(quantityPieces) || 0)
+    : hasServerEstimatedPieces
+      ? 0
       : (Number(quantityPieces) || 0);
-
-  // Materia prima teórica total
-  const estimatedRawMaterialConsumedKg: number = useMemo(() => {
-    return Number((pieces * theoreticalWeightPerPiece).toFixed(2));
-  }, [pieces, theoreticalWeightPerPiece]);
 
   const handleSelectRackFromGrid = (rack: PtiRack) => {
     setRackQr(rack.qr_code);
@@ -282,13 +289,29 @@ export const PtiIngressContainer: React.FC = () => {
       return;
     }
 
-    if (pieces <= 0) {
-      toast.error(ingressMode === 'WEIGHT' ? 'Ingrese un peso parcial mayor a 0 kg.' : 'Ingrese una cantidad de piezas mayor a 0.');
-      return;
-    }
-
-    if (rackUnitWeight <= 0) {
-      toast.error('Este PTI no tiene un peso estándar válido. Regístralo en el Catálogo de PTI antes de ingresar producción.');
+    if (!hasConfirmedPtiUnitWeight) {
+      const physicalPieces = Number(quantityPieces);
+      const measuredWeightKg = Number(scaleWeightKg);
+      if (ingressMode === 'FULL_RACK') {
+        toast.error('Sin peso estándar confirmado, captura el conteo físico y el peso medido de un solo rack.');
+        return;
+      }
+      if (!Number.isInteger(physicalPieces) || physicalPieces <= 0) {
+        toast.error('Captura el conteo físico entero de bobinas; no se estimará sin un peso estándar confirmado.');
+        return;
+      }
+      if (!Number.isFinite(measuredWeightKg) || measuredWeightKg <= 0) {
+        toast.error('Captura el peso neto medido en báscula para este rack.');
+        return;
+      }
+    } else if (ingressMode === 'WEIGHT') {
+      const measuredWeightKg = Number(scaleWeightKg);
+      if (!Number.isFinite(measuredWeightKg) || measuredWeightKg <= 0) {
+        toast.error('Capture un peso neto medido mayor a cero.');
+        return;
+      }
+    } else if (pieces <= 0) {
+      toast.error('Ingrese una cantidad de piezas mayor a 0.');
       return;
     }
 
@@ -304,10 +327,10 @@ export const PtiIngressContainer: React.FC = () => {
         notes: notes ? notes.trim() : undefined
       }, rackQr);
 
-      if (ingressMode === 'WEIGHT') {
+      if (ingressMode === 'WEIGHT' || !hasConfirmedPtiUnitWeight) {
         payload.weight_kg = Number(scaleWeightKg);
       }
-      payload.quantity = pieces;
+      if (!hasServerEstimatedPieces) payload.quantity = pieces;
 
       if (Number(unitPrice) > 0) {
         payload.unit_price = Number(unitPrice);
@@ -317,7 +340,7 @@ export const PtiIngressContainer: React.FC = () => {
 
       const assignedRacks = (response as any)?.racks || (response as any)?.rack_allocations || [];
       const rackSummary = assignedRacks.map((item: any) => item.rack_code).filter(Boolean).join(', ');
-      toast.success(response.message || `Ingreso de ${pieces} pzas registrado${rackSummary ? ` en: ${rackSummary}` : ''}.`);
+      toast.success(response.message || `Ingreso registrado${rackSummary ? ` en: ${rackSummary}` : ''}.`);
 
       if (response.backflushing) {
         setLastBackflushingResult(response.backflushing);
@@ -357,6 +380,7 @@ export const PtiIngressContainer: React.FC = () => {
       onRefresh={handleRefresh}
       mixtureQr={mixtureQr}
       selectedExtruderId={selectedExtruderId}
+      ptiIngressDestination={queuesGroups.find((group) => Number(group.machine.id) === Number(selectedExtruderId))?.machine.pti_ingress_destination ?? null}
       rackQr={rackQr}
       onRackQrChange={setRackQr}
       selectedPtiMaterialId={selectedPtiMaterialId}
@@ -366,7 +390,6 @@ export const PtiIngressContainer: React.FC = () => {
       onQuantityPiecesChange={setQuantityPieces}
       scaleWeightKg={scaleWeightKg}
       onScaleWeightKgChange={setScaleWeightKg}
-      computedPiecesFromScale={computedPiecesFromScale}
       fullRackTarget={fullRackTarget}
       unitPrice={unitPrice}
       onUnitPriceChange={setUnitPrice}
@@ -383,7 +406,6 @@ export const PtiIngressContainer: React.FC = () => {
       selectedRack={selectedRack}
       selectedFormula={selectedFormula}
       theoreticalWeightPerPiece={theoreticalWeightPerPiece}
-      estimatedRawMaterialConsumedKg={estimatedRawMaterialConsumedKg}
       onSubmitIngress={handleSubmitIngress}
       isSubmitting={scanMutation.isPending}
       lastBackflushingResult={lastBackflushingResult}
@@ -400,6 +422,8 @@ export const PtiIngressContainer: React.FC = () => {
       onCostIndexChange={setCostIndex}
       onUpdateRackPrice={handleUpdateRackPrice}
       isUpdatingRackPrice={updatePriceMutation.isPending}
+      onWeighRack={handleWeighPtiRack}
+      isWeighingRack={weighPtiRackMutation.isPending}
       onDispatchToWarehouse={handleDispatchToWarehouse}
       isDispatchingToWarehouse={dispatchWarehouseMutation.isPending}
       canRegisterSale={canRegisterSale}

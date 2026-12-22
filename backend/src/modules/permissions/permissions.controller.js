@@ -3,7 +3,7 @@ const permissionsService = require('./permissions.service');
 
 const getPermissions = async (req, res) => {
   try {
-    const permissions = await permissionsService.getPermissions();
+    const permissions = await permissionsService.getPermissions(req.user);
 
     return successResponse(
       res,

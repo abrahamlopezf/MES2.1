@@ -27,6 +27,7 @@ router.put('/operators/:id', requireTelaresAdministrator, telaresController.upda
 router.delete('/operators/:id', requireTelaresAdministrator, telaresController.deleteOperator);
 router.post('/looms/:id/assign-rack', telaresController.assignRack);
 router.post('/looms/:id/load-creel', telaresController.loadCreel);
+router.post('/looms/:id/load-floor-wip', telaresController.loadFloorWip);
 router.post('/transfer-cart', telaresController.transferCart);
 router.get('/pti-racks', telaresController.getAvailablePtiRacks);
 router.get('/pti-racks/lookup/:code', telaresController.lookupPtiRack);

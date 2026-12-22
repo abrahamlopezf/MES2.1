@@ -1,6 +1,14 @@
 import { User, UserDTO, UserStatus } from '../types/user';
 import { UserFormValues } from '../schemas/userSchema';
 
+const areaNameForLegacyRoleCode = (roleCode?: string) => {
+  const normalized = String(roleCode || '').toUpperCase();
+  if (['ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION', 'OPERADOR_EXTRUSION'].includes(normalized)) {
+    return 'Extrusión';
+  }
+  return undefined;
+};
+
 export const userAdapter = {
   toDomain: (dto: UserDTO): User => {
     // Mapeo temporal para no romper el backend que aún usa is_active booleano
@@ -15,7 +23,7 @@ export const userAdapter = {
       numeroNomina: dto.numero_nomina || '', 
       correo: dto.email || '',
       telefono: dto.telefono || '',
-      areaNombre: dto.role?.area?.name || 'Global',
+      areaNombre: dto.role?.area?.name || areaNameForLegacyRoleCode(dto.role?.code) || 'Global',
       subareaNombre: dto.role?.subarea?.name || 'N/A',
       rolId: dto.role ? String(dto.role.id) : '',
       rolNombre: dto.role?.name || 'Sin rol',

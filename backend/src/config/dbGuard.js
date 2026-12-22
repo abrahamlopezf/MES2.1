@@ -35,6 +35,29 @@ const FORBIDDEN_LOCAL_DB_NAMES = new Set([
   'defaultdb',
 ]);
 
+const DISPOSABLE_TEST_PROFILE = Object.freeze({
+  name: 'sistema_enterprise_test_disposable',
+  runtimeRole: 'traceflow_test_disposable_app',
+  migratorRole: 'traceflow_test_disposable_migrator',
+  marker: 'traceflow-qa-disposable-v1',
+});
+
+const INDUSTRIAL_DISPOSABLE_TEST_PROFILE = Object.freeze({
+  name: 'sistema_enterprise_qa_industrial_disposable',
+  runtimeRole: 'traceflow_test_disposable_app',
+  migratorRole: 'traceflow_test_disposable_migrator',
+  marker: 'traceflow-qa-industrial-disposable-v1',
+  expectedMasterDataTriggers: 60,
+});
+
+const PROTECTED_MASTER_DATA_TABLES = Object.freeze([
+  'areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families',
+  'material_codes','material_types','material_brands','material_locations','suppliers','tags','materials',
+  'material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas',
+  'silos','looms','production_boms','production_bom_items','laminado_specifications',
+  'laminado_specification_materials','globo_specifications','globo_specification_materials',
+]);
+
 class EnvironmentGuardError extends Error {
   constructor(code, message, details = {}) {
     super(`[DB_GUARD:${code}] ${message}`);
@@ -84,7 +107,17 @@ function parseDatabaseUrlSafe(rawUrl, varName = 'DATABASE_URL') {
     );
   }
 
-  return { hostname, port, database, varName };
+  return { hostname, port, database, varName, sslmode: parsed.searchParams.get('sslmode')?.trim().toLowerCase() || null };
+}
+
+function requireVerifyFull(target, varName = target?.varName || 'DATABASE_URL') {
+  if (target?.sslmode !== 'verify-full') {
+    throw new EnvironmentGuardError(
+      'REMOTE_SSLMODE_VERIFY_FULL_REQUIRED',
+      `${varName} requiere sslmode=verify-full para conexiones remotas.`,
+      { varName }
+    );
+  }
 }
 
 function isLocalHost(hostname) {
@@ -142,11 +175,17 @@ function resolveAppEnv(rawEnv = process.env) {
   }
 
   if (nodeEnv === 'production') {
-    return 'production';
+    throw new EnvironmentGuardError(
+      'APP_ENV_REQUIRED',
+      'NODE_ENV=production requiere APP_ENV=uat o APP_ENV=production explícito para identificar la infraestructura.'
+    );
   }
 
   if (nodeEnv === 'uat' || nodeEnv === 'staging') {
-    return 'uat';
+    throw new EnvironmentGuardError(
+      'APP_ENV_REQUIRED',
+      `NODE_ENV='${nodeEnv}' requiere APP_ENV=uat explícito para identificar la infraestructura.`
+    );
   }
 
   throw new EnvironmentGuardError(
@@ -223,11 +262,37 @@ function validateAndResolveDbConfig(rawEnv = process.env) {
       );
     }
 
+    const testProfile = String(rawEnv.DB_TEST_PROFILE || 'permanent').trim().toLowerCase();
+    if (appEnv === 'test' && !['permanent', 'disposable', 'industrial-disposable'].includes(testProfile)) {
+      throw new EnvironmentGuardError('INVALID_TEST_PROFILE', 'DB_TEST_PROFILE debe ser permanent, disposable o industrial-disposable.', { testProfile });
+    }
     const defaultDbName = appEnv === 'test' ? 'sistema_enterprise_test' : 'sistema_enterprise';
     const configuredDbName = appEnv === 'test'
       ? (rawEnv.DB_TEST_NAME !== undefined ? rawEnv.DB_TEST_NAME : rawEnv.DB_NAME)
       : rawEnv.DB_NAME;
     const dbName = configuredDbName !== undefined ? String(configuredDbName).trim() : defaultDbName;
+
+    if (appEnv === 'test') {
+      const selectedTestProfile = testProfile === 'disposable'
+        ? DISPOSABLE_TEST_PROFILE
+        : testProfile === 'industrial-disposable' ? INDUSTRIAL_DISPOSABLE_TEST_PROFILE : null;
+      const expectedName = selectedTestProfile?.name || 'sistema_enterprise_test';
+      if (dbName !== expectedName) {
+        throw new EnvironmentGuardError('TEST_DATABASE_NOT_AUTHORIZED', `El perfil '${testProfile}' solo permite la base '${expectedName}'.`, { dbName, testProfile });
+      }
+      if (selectedTestProfile) {
+        const expectedUser = selectedTestProfile.runtimeRole;
+        if (rawEnv.DB_TEST_USER !== expectedUser) {
+          throw new EnvironmentGuardError('DISPOSABLE_RUNTIME_ROLE_REQUIRED', `El perfil '${testProfile}' requiere el rol runtime '${expectedUser}'.`);
+        }
+        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(String(rawEnv.DB_TEST_INSTANCE_ID || ''))) {
+          throw new EnvironmentGuardError('DISPOSABLE_INSTANCE_ID_REQUIRED', 'DB_TEST_INSTANCE_ID debe contener el UUID aprobado para esta instancia QA desechable.');
+        }
+        if (String(rawEnv.DB_HOST || '127.0.0.1').trim() !== '127.0.0.1' || rawPort !== 5432) {
+          throw new EnvironmentGuardError('DISPOSABLE_ENDPOINT_REQUIRED', `El perfil '${testProfile}' requiere 127.0.0.1:5432.`);
+        }
+      }
+    }
 
     if (!dbName) {
       throw new EnvironmentGuardError(
@@ -249,7 +314,7 @@ function validateAndResolveDbConfig(rawEnv = process.env) {
     // salvo que se trate de una prueba con rollback transaccional explícitamente habilitada.
     if (
       appEnv === 'test' &&
-      !/(_test|_qa|_e2e|_verify)/i.test(dbName) &&
+      dbName !== 'sistema_enterprise_test' && dbName !== DISPOSABLE_TEST_PROFILE.name && dbName !== INDUSTRIAL_DISPOSABLE_TEST_PROFILE.name &&
       rawEnv.ALLOW_DEV_DB_IN_TEST !== '1'
     ) {
       throw new EnvironmentGuardError(
@@ -315,6 +380,8 @@ function validateAndResolveDbConfig(rawEnv = process.env) {
       );
     }
 
+    requireVerifyFull(dbUrlInfo, 'DATABASE_URL');
+
     return {
       appEnv,
       nodeEnv,
@@ -339,7 +406,17 @@ function validateAndResolveDbConfig(rawEnv = process.env) {
  */
 async function verifyPostgresConnectionIdentity(sequelize, expectedConfig) {
   const [rows] = await sequelize.query(
-    'SELECT current_database() AS db, current_user AS usr, inet_server_addr()::text AS addr, inet_server_port() AS port;'
+    `SELECT current_database() AS db,
+            current_user AS usr,
+            inet_server_addr()::text AS addr,
+            inet_server_port() AS port,
+            pg_get_userbyid(d.datdba) AS owner,
+            r.rolsuper,
+            r.rolcreatedb,
+            r.rolcreaterole
+       FROM pg_database d
+       JOIN pg_roles r ON r.rolname = current_user
+      WHERE d.datname = current_database();`
   );
   const identity = rows && rows[0] ? rows[0] : {};
 
@@ -368,7 +445,157 @@ async function verifyPostgresConnectionIdentity(sequelize, expectedConfig) {
     }
   }
 
+  if (expectedConfig.isRemoteEnv) {
+    if (identity.db !== expectedConfig.name) {
+      throw new EnvironmentGuardError(
+        'REMOTE_DATABASE_IDENTITY_MISMATCH',
+        `La base conectada ('${identity.db}') no coincide con DATABASE_URL ('${expectedConfig.name}').`,
+        { appEnv: expectedConfig.appEnv }
+      );
+    }
+    if (!identity.usr || identity.usr === identity.owner || identity.rolsuper || identity.rolcreatedb || identity.rolcreaterole) {
+      throw new EnvironmentGuardError(
+        'REMOTE_RUNTIME_ROLE_REJECTED',
+        `La cuenta runtime de APP_ENV='${expectedConfig.appEnv}' debe ser distinta del propietario y no tener privilegios administrativos.`,
+        { appEnv: expectedConfig.appEnv }
+      );
+    }
+  }
+
   return identity;
+}
+
+async function verifyDisposableProfileTarget(sequelize, rawEnv, profile, profileName) {
+  const cfg = validateAndResolveDbConfig(rawEnv);
+  if (cfg.appEnv !== 'test' || rawEnv.DB_TEST_PROFILE !== profileName) {
+    throw new EnvironmentGuardError('DISPOSABLE_PROFILE_REQUIRED', `Las pruebas con escritura requieren DB_TEST_PROFILE=${profileName}.`);
+  }
+  const identity = await verifyPostgresConnectionIdentity(sequelize, cfg);
+  const serverAddress = (identity.addr || '').replace(/\/\d+$/, '');
+  if (serverAddress !== '127.0.0.1' || identity.port !== 5432 || identity.db !== profile.name || identity.usr !== profile.runtimeRole) {
+    throw new EnvironmentGuardError('DISPOSABLE_IDENTITY_MISMATCH', `La conexión no coincide con la identidad autorizada para ${profileName}.`);
+  }
+
+  const industrialPrivilegeColumns = profileName === 'industrial-disposable'
+    ? `, has_database_privilege('traceflow_dev_migrator', d.datname, 'CONNECT') AS dev_migrator_connect,
+       has_database_privilege('traceflow_qa_migrator', d.datname, 'CONNECT') AS qa_migrator_connect`
+    : '';
+  const [rows] = await sequelize.query(`
+    SELECT d.datname,
+           pg_get_userbyid(d.datdba) AS owner,
+           r.rolsuper, r.rolcreatedb, r.rolcreaterole,
+           has_database_privilege(current_user, d.datname, 'CONNECT') AS runtime_connect,
+           has_database_privilege(current_user, d.datname, 'CREATE') AS runtime_db_create,
+           has_database_privilege(current_user, d.datname, 'TEMP') AS runtime_temp,
+           has_database_privilege('traceflow_app_local', d.datname, 'CONNECT') AS dev_connect,
+           has_database_privilege('traceflow_app_test', d.datname, 'CONNECT') AS qa_connect,
+           has_database_privilege(:migratorRole, d.datname, 'CONNECT') AS migrator_connect
+           ${industrialPrivilegeColumns}
+           ,
+           mr.rolname IS NOT NULL AS migrator_exists,
+           mr.rolsuper AS migrator_superuser, mr.rolcreatedb AS migrator_createdb, mr.rolcreaterole AS migrator_createrole,
+           EXISTS (SELECT 1 FROM pg_auth_members mm WHERE mm.roleid <> mr.oid AND pg_has_role(mr.rolname, mm.roleid, 'MEMBER')) AS migrator_has_memberships,
+           EXISTS (SELECT 1 FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a WHERE a.grantee = 0 AND a.privilege_type IN ('CONNECT', 'TEMPORARY')) AS public_access,
+           EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND a.grantee = 0 AND a.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')) AS public_table_write,
+           EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('S', c.relowner))) a WHERE n.nspname = 'public' AND c.relkind = 'S' AND a.grantee = 0 AND a.privilege_type IN ('USAGE', 'UPDATE')) AS public_sequence_write,
+           EXISTS (SELECT 1 FROM pg_default_acl da CROSS JOIN LATERAL aclexplode(da.defaclacl) a WHERE da.defaclrole = mr.oid AND da.defaclobjtype = 'r' AND da.defaclnamespace IN (0, 'public'::regnamespace) AND a.grantee IN (0, r.oid) AND a.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')) AS default_table_write,
+           EXISTS (SELECT 1 FROM pg_default_acl da CROSS JOIN LATERAL aclexplode(da.defaclacl) a WHERE da.defaclrole = mr.oid AND da.defaclobjtype = 'S' AND da.defaclnamespace IN (0, 'public'::regnamespace) AND a.grantee = 0 AND a.privilege_type IN ('USAGE', 'UPDATE')) AS default_public_sequence_write,
+           EXISTS (SELECT 1 FROM pg_namespace ns CROSS JOIN LATERAL aclexplode(coalesce(ns.nspacl, acldefault('n', ns.nspowner))) a WHERE ns.nspname = 'public' AND a.grantee = 0 AND a.privilege_type = 'CREATE') AS public_schema_create,
+           has_schema_privilege(current_user, 'public', 'CREATE') AS runtime_schema_create,
+           EXISTS (SELECT 1 FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a WHERE a.grantee <> 0 AND a.grantee NOT IN (r.oid, mr.oid) AND a.privilege_type IN ('CONNECT', 'TEMPORARY')) AS other_role_access,
+           EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid <> r.oid AND pg_has_role(current_user, m.roleid, 'MEMBER')) AS has_memberships
+      FROM pg_database d CROSS JOIN pg_roles r
+      LEFT JOIN pg_roles mr ON mr.rolname = :migratorRole
+     WHERE d.datname = current_database() AND r.rolname = current_user
+   `, { replacements: { migratorRole: profile.migratorRole } });
+  const privileges = rows?.[0];
+  if (!privileges || privileges.datname !== profile.name || privileges.owner !== profile.migratorRole ||
+      privileges.rolsuper || privileges.rolcreatedb || privileges.rolcreaterole || privileges.runtime_db_create ||
+      privileges.runtime_temp || privileges.runtime_schema_create || privileges.has_memberships ||
+      privileges.public_access ||
+       privileges.public_table_write || privileges.default_table_write ||
+       (profileName === 'industrial-disposable' && (privileges.public_sequence_write || privileges.default_public_sequence_write ||
+         privileges.public_schema_create || privileges.other_role_access)) ||
+      !privileges.migrator_exists || privileges.migrator_superuser || privileges.migrator_createdb || privileges.migrator_createrole || privileges.migrator_has_memberships ||
+       privileges.dev_connect || privileges.qa_connect ||
+       (profileName === 'industrial-disposable' && (privileges.dev_migrator_connect || privileges.qa_migrator_connect)) ||
+       !privileges.runtime_connect || !privileges.migrator_connect) {
+    throw new EnvironmentGuardError('DISPOSABLE_PRIVILEGES_REJECTED', 'Los privilegios efectivos no cumplen el perfil mínimo de QA desechable.');
+  }
+
+  const [markerPrivilegeRows] = await sequelize.query(`
+    SELECT has_table_privilege(current_user, 'public.traceflow_test_environment', 'SELECT') AS can_read,
+           (has_table_privilege(current_user, 'public.traceflow_test_environment', 'INSERT')
+             OR has_table_privilege(current_user, 'public.traceflow_test_environment', 'UPDATE')
+             OR has_table_privilege(current_user, 'public.traceflow_test_environment', 'DELETE')
+             OR has_table_privilege(current_user, 'public.traceflow_test_environment', 'TRUNCATE')) AS can_write
+  `);
+  if (!markerPrivilegeRows?.[0]?.can_read || markerPrivilegeRows[0].can_write) {
+    throw new EnvironmentGuardError('DISPOSABLE_MARKER_PRIVILEGES_REJECTED', 'El runtime debe tener lectura, pero no escritura, sobre el marcador QA.');
+  }
+
+  const [markerRows] = await sequelize.query(`
+    SELECT marker_value FROM public.traceflow_test_environment WHERE marker_key = 'profile'
+    UNION ALL
+    SELECT marker_value FROM public.traceflow_test_environment WHERE marker_key = 'instance_id'
+  `);
+  const markers = new Map((markerRows || []).map((row) => [row.marker_value === rawEnv.DB_TEST_INSTANCE_ID ? 'instance_id' : 'profile', row.marker_value]));
+  if (markerRows?.length !== 2 || markers.size !== 2 || markers.get('profile') !== profile.marker || markers.get('instance_id') !== rawEnv.DB_TEST_INSTANCE_ID) {
+    throw new EnvironmentGuardError('DISPOSABLE_MARKER_REJECTED', 'La marca e identidad de la base QA desechable no coinciden.');
+  }
+
+  const [masterRows] = await sequelize.query(`
+    SELECT table_name
+      FROM unnest(ARRAY[:tables]::text[]) AS protected(table_name)
+     WHERE table_name IN (:tables)
+       AND (to_regclass(format('%I.%I', 'public', table_name)) IS NULL
+         OR has_table_privilege(current_user, format('%I.%I', 'public', table_name), 'INSERT')
+         OR has_table_privilege(current_user, format('%I.%I', 'public', table_name), 'UPDATE')
+         OR has_table_privilege(current_user, format('%I.%I', 'public', table_name), 'DELETE')
+         OR has_table_privilege(current_user, format('%I.%I', 'public', table_name), 'TRUNCATE'))
+   `, { replacements: { tables: PROTECTED_MASTER_DATA_TABLES } });
+  if (masterRows?.length) {
+    throw new EnvironmentGuardError('DISPOSABLE_MASTER_DATA_WRITABLE', 'El runtime tiene permisos de escritura sobre tablas maestras protegidas.', { tables: masterRows.map((row) => row.table_name) });
+  }
+
+  if (profile.expectedMasterDataTriggers) {
+    const [triggerRows] = await sequelize.query(`
+      SELECT protected.table_name,
+             count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data')::int AS guard_triggers,
+             count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data' AND (t.tgtype & 32) <> 0)::int AS truncate_triggers,
+             count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data' AND (t.tgtype & 8) <> 0 AND (t.tgtype & 32) = 0)::int AS delete_triggers,
+             count(*) FILTER (WHERE p.proname = 'tf_qa_protect_master_data' AND t.tgenabled IN ('O', 'A'))::int AS enabled_guard_triggers
+        FROM unnest(ARRAY[:tables]::text[]) AS protected(table_name)
+        LEFT JOIN pg_namespace n ON n.nspname = 'public'
+        LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = protected.table_name
+        LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND NOT t.tgisinternal
+        LEFT JOIN pg_proc p ON p.oid = t.tgfoid
+       GROUP BY protected.table_name
+    `, { replacements: { tables: PROTECTED_MASTER_DATA_TABLES } });
+    const validTables = new Set(PROTECTED_MASTER_DATA_TABLES);
+    const triggerCount = (triggerRows || []).reduce((sum, row) => sum + Number(row.guard_triggers || 0), 0);
+    const triggersValid = triggerRows?.length === PROTECTED_MASTER_DATA_TABLES.length &&
+      triggerRows.every((row) => validTables.has(row.table_name) && Number(row.guard_triggers) === 2 &&
+        Number(row.truncate_triggers) === 1 && Number(row.delete_triggers) === 1 && Number(row.enabled_guard_triggers) === 2) &&
+      triggerCount === profile.expectedMasterDataTriggers;
+    if (!triggersValid) {
+      throw new EnvironmentGuardError('INDUSTRIAL_MASTER_DATA_GUARDS_REJECTED',
+        `El perfil requiere ${profile.expectedMasterDataTriggers} triggers activos de protección Master Data (DELETE/TRUNCATE) en ${PROTECTED_MASTER_DATA_TABLES.length} tablas.`,
+        { expected: profile.expectedMasterDataTriggers, actual: triggerCount, tables: triggerRows?.length || 0 });
+    }
+  }
+  return { ...identity, addr: serverAddress, owner: privileges.owner, marker: profile.marker };
+}
+
+async function verifyDisposableTestTarget(sequelize, rawEnv = process.env) {
+  if (rawEnv.DB_TEST_PROFILE === 'industrial-disposable') {
+    return verifyIndustrialDisposableTestTarget(sequelize, rawEnv);
+  }
+  return verifyDisposableProfileTarget(sequelize, rawEnv, DISPOSABLE_TEST_PROFILE, 'disposable');
+}
+
+async function verifyIndustrialDisposableTestTarget(sequelize, rawEnv = process.env) {
+  return verifyDisposableProfileTarget(sequelize, rawEnv, INDUSTRIAL_DISPOSABLE_TEST_PROFILE, 'industrial-disposable');
 }
 
 /**
@@ -384,12 +611,19 @@ function assertLocalDatabaseOnly(rawEnv = process.env, options = {}) {
       { appEnv: cfg.appEnv }
     );
   }
-  if (options.requireTestDb && !/(_test|_qa|_e2e|_verify)/i.test(cfg.name)) {
+  if (options.requireTestDb && cfg.appEnv !== 'test') {
     throw new EnvironmentGuardError(
       'TEST_DB_REQUIRED_FOR_OPERATION',
-      `Esta operación requiere una base de datos aislada de pruebas (*_test / *_qa). Base actual: '${cfg.name}'.`,
+      `Esta operación requiere APP_ENV=test y una base TraceFlow QA autorizada. Base actual: '${cfg.name}'.`,
       { dbName: cfg.name }
     );
+  }
+  if (options.requireTestDb && !(
+    (cfg.name === 'sistema_enterprise_test' && (rawEnv.DB_TEST_PROFILE || 'permanent') === 'permanent') ||
+    (cfg.name === DISPOSABLE_TEST_PROFILE.name && rawEnv.DB_TEST_PROFILE === 'disposable') ||
+    (cfg.name === INDUSTRIAL_DISPOSABLE_TEST_PROFILE.name && rawEnv.DB_TEST_PROFILE === 'industrial-disposable')
+  )) {
+    throw new EnvironmentGuardError('TEST_DB_NOT_AUTHORIZED', 'La base no coincide con un perfil QA autorizado.', { dbName: cfg.name });
   }
   return cfg;
 }
@@ -431,16 +665,105 @@ function assertSequelizeCliProfile(cliEnvironment, resolvedConfig) {
   return selected;
 }
 
+/**
+ * Verifica el destino remoto contra la identidad no secreta configurada en el
+ * GitHub Environment (APP_ENV, hostname de proyecto Neon y nombre de base).
+ * Durante operaciones de esquema exige también la URL directa del migrador.
+ */
+function assertExpectedRemoteDatabaseTarget(rawEnv = process.env, options = {}) {
+  const resolved = validateAndResolveDbConfig(rawEnv);
+  if (!resolved.isRemoteEnv) {
+    throw new EnvironmentGuardError(
+      'REMOTE_DATABASE_TARGET_REQUIRED',
+      'La validación de destino de migración solo acepta APP_ENV=uat o production.'
+    );
+  }
+
+  const expectedEnv = String(rawEnv.DATABASE_EXPECTED_APP_ENV || '').trim().toLowerCase();
+  const expectedHost = String(rawEnv.DATABASE_EXPECTED_HOST || '').trim().toLowerCase();
+  const expectedDatabase = String(rawEnv.DATABASE_EXPECTED_NAME || '').trim();
+  if (!expectedEnv || !expectedHost || !expectedDatabase) {
+    throw new EnvironmentGuardError(
+      'DATABASE_EXPECTED_TARGET_REQUIRED',
+      'El GitHub Environment debe definir DATABASE_EXPECTED_APP_ENV, DATABASE_EXPECTED_HOST y DATABASE_EXPECTED_NAME.'
+    );
+  }
+  if (expectedEnv !== resolved.appEnv) {
+    throw new EnvironmentGuardError(
+      'DATABASE_EXPECTED_ENV_MISMATCH',
+      `El perfil APP_ENV='${resolved.appEnv}' no coincide con DATABASE_EXPECTED_APP_ENV='${expectedEnv}'.`,
+      { appEnv: resolved.appEnv, expectedEnv }
+    );
+  }
+
+  const normalizeProjectHost = (hostname) => hostname.toLowerCase().replace(/-pooler(?=\.)/, '');
+  if (!expectedHost || normalizeProjectHost(expectedHost) !== expectedHost || /[/:@\s]/.test(expectedHost)) {
+    throw new EnvironmentGuardError(
+      'DATABASE_EXPECTED_HOST_INVALID',
+      'DATABASE_EXPECTED_HOST debe ser el hostname canónico del proyecto, sin esquema, puerto ni sufijo -pooler.'
+    );
+  }
+
+  const requireMigrator = options.requireMigrator === true;
+  const connectionNames = ['DATABASE_URL'];
+  if (rawEnv.MIGRATOR_DATABASE_URL) connectionNames.push('MIGRATOR_DATABASE_URL');
+  if (requireMigrator && !rawEnv.MIGRATOR_DATABASE_URL) {
+    throw new EnvironmentGuardError(
+      'MIGRATOR_DATABASE_URL_REQUIRED',
+      'La operación de esquema requiere MIGRATOR_DATABASE_URL directa.'
+    );
+  }
+
+  const targets = connectionNames.map((name) => {
+    const target = parseDatabaseUrlSafe(rawEnv[name], name);
+    if (!target || normalizeProjectHost(target.hostname) !== expectedHost || target.database !== expectedDatabase) {
+      throw new EnvironmentGuardError(
+        'DATABASE_EXPECTED_TARGET_MISMATCH',
+        `${name} no coincide con el proyecto/base declarados en el GitHub Environment.`,
+        { variable: name, hostname: target?.hostname || null, database: target?.database || null }
+      );
+    }
+    requireVerifyFull(target, name);
+    if (name === 'MIGRATOR_DATABASE_URL' && target.hostname.includes('-pooler.')) {
+      throw new EnvironmentGuardError(
+        'MIGRATOR_POOLER_NOT_ALLOWED',
+        'MIGRATOR_DATABASE_URL debe conectarse al hostname directo, no al pooler.'
+      );
+    }
+    return { name, hostname: target.hostname, database: target.database };
+  });
+
+  if (targets.some((target) => target.name === 'MIGRATOR_DATABASE_URL')) {
+    const runtimeUsername = new URL(rawEnv.DATABASE_URL).username;
+    const migratorUsername = new URL(rawEnv.MIGRATOR_DATABASE_URL).username;
+    if (!runtimeUsername || !migratorUsername || runtimeUsername === migratorUsername) {
+      throw new EnvironmentGuardError(
+        'DATABASE_ROLES_MUST_DIFFER',
+        'DATABASE_URL y MIGRATOR_DATABASE_URL deben usar usuarios distintos.'
+      );
+    }
+  }
+
+  return { appEnv: resolved.appEnv, host: expectedHost, database: expectedDatabase };
+}
+
 module.exports = {
   EnvironmentGuardError,
   VALID_APP_ENVS,
   ALLOWED_LOCAL_HOSTS,
   parseDatabaseUrlSafe,
+  requireVerifyFull,
   isLocalHost,
   isKnownRemoteHost,
   resolveAppEnv,
   validateAndResolveDbConfig,
   verifyPostgresConnectionIdentity,
+  verifyDisposableTestTarget,
+  verifyIndustrialDisposableTestTarget,
+  DISPOSABLE_TEST_PROFILE,
+  INDUSTRIAL_DISPOSABLE_TEST_PROFILE,
+  PROTECTED_MASTER_DATA_TABLES,
   assertLocalDatabaseOnly,
   assertSequelizeCliProfile,
+  assertExpectedRemoteDatabaseTarget,
 };

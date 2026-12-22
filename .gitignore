@@ -40,6 +40,8 @@ Thumbs.db
 *.sql
 *.dump
 *.bak
+# Sanitized, scoped Neon UAT temporary-reader procedure; contains no secrets/data.
+!docs/qa/UTA_TEMP_READER.sql
 backend/catalog_dump.json
 backend/seed_check.txt
 
@@ -52,6 +54,9 @@ docs/qa/evidence/
 .audit-telares/
 recovery_vault/
 readiness_recovery_vault/
+docs/master-data/
+docs/Warehouse/REGISTRO DE ALMACEN LOCALIDADES (1).xlsx
+docs/Warehouse/REGISTRO DE ALMACEN LOCALIDADES (3).xlsx
 
 # Local Ad-Hoc Cleanup & Verification Scripts
 backend/*_cleanup*.js

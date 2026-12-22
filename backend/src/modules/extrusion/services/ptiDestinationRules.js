@@ -33,8 +33,19 @@ function validatePtiDestination({ extruderNumber, telaresSubareaCode }) {
   return allowed[0];
 }
 
+// Mirror the machine identity used by the PTI ingress transaction. The route
+// itself is always resolved by the same domain rule used on submission.
+function getMachinePtiIngressDestination(machine) {
+  const machineCodeNumber = String(machine?.code || '').match(/(\d+)$/)?.[1];
+  return getCompatibleDestinationOptions({
+    extruderNumber: Number(machineCodeNumber || machine?.id),
+    telaresSubareaCode: machine?.telares_subarea_code,
+  })[0] || null;
+}
+
 module.exports = {
   DESTINATION_LABELS,
   getCompatibleDestinationOptions,
   validatePtiDestination,
+  getMachinePtiIngressDestination,
 };

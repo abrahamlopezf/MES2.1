@@ -148,15 +148,32 @@ exports.deleteOperator = async (req, res, next) => {
 exports.loadCreel = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { rack_id, spools_to_load, scanned_qr, bom_id } = req.body;
+    const { rack_id, rack_transfers, spools_to_load, scanned_qr, bom_id } = req.body;
     const operator_id = req.user?.id;
     const result = await telaresService.loadLoomCreel({
       loom_id: Number(id),
       rack_id: Number(rack_id),
-      spools_to_load: Number(spools_to_load),
+      rack_transfers,
+      spools_to_load: spools_to_load == null ? undefined : Number(spools_to_load),
       scanned_qr,
       operator_id,
       bom_id: bom_id == null ? null : Number(bom_id),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.loadFloorWip = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const result = await telaresService.loadFloorWipToLoom({
+      loom_id: Number(id),
+      wip_item_id: Number(req.body?.wip_item_id),
+      spools_to_load: Number(req.body?.spools_to_load),
+      operator_id: req.user?.id,
+      bom_id: req.body?.bom_id == null ? null : Number(req.body.bom_id),
     });
     res.status(200).json(result);
   } catch (err) {

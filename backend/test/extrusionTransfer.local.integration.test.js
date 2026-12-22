@@ -11,11 +11,12 @@ test('traslado de mezcla entre extrusoras conserva saldo y auditoría (fixtures 
   const service = require('../src/modules/extrusion/extrusion.service');
   const { calculatePtiOutputEstimate, getShiftDateForInstant, getShiftCodeForInstant } = require('../src/modules/extrusion/services/shiftBalance');
   const { sequelize } = models;
+  const { verifyDisposableTestTarget } = require('../src/config/dbGuard');
   const originalTransaction = sequelize.transaction;
   const marker = new Error('EXTRUSION_TRANSFER_QA_ROLLBACK');
   const suffix = `QA-TRANSFER-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(sequelize.config.host), 'La prueba solo puede ejecutarse contra PostgreSQL local.');
+  await verifyDisposableTestTarget(sequelize);
   sequelize.options.logging = false;
 
   let parentTransaction;

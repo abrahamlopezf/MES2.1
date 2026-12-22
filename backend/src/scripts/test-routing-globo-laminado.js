@@ -13,8 +13,10 @@ const {
 const telaresService = require('../modules/telares/telares.service');
 const globoService = require('../modules/globo/globo.service');
 const laminadoService = require('../modules/laminado/laminado.service');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 
 async function testFullFlow() {
+  await assertDisposableWriteTarget(sequelize);
   console.log('=== TEST OPERACIONAL: RUTEO TELARES -> GLOBO / LAMINADO / AMBOS / CORTE ===');
 
   // 1. Obtener una corrida activa o buscar telar

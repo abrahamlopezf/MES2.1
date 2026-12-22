@@ -12,6 +12,7 @@
     "test:integration": "npm --prefix backend run test:integration",
     "test:integrity": "npm --prefix backend run test:integrity",
     "test:responsive": "playwright test --config=e2e/responsive/playwright.config.cjs",
+    "qa:industrial": "node ./node_modules/@playwright/test/cli.js test --config=e2e/industrial/playwright.config.cjs",
     "db:backup:local": "npm --prefix backend run db:backup:local",
     "db:verify:local": "npm --prefix backend run db:verify:local",
     "validate": "npm --prefix backend run validate && npm --prefix frontend run build"

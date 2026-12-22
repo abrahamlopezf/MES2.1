@@ -213,3 +213,29 @@ La auditoría estructural identificó 5 archivos críticos cuya concentración d
 9. **Criterio de aceptación:** `extrusion.service.js` reducido de `8,303` líneas a una fachada de `< 250` líneas; cada sub-servicio `< 900` líneas; 100% de pruebas unitarias y de integración de extrusión en verde.
 10. **Riesgo:** **Alto** (mitigado mediante ejecución fraccionada en 6 sub-pasos verificables individualmente).
 11. **Rollback:** Reversión inmediata del sub-paso individual (`8.x`) que haya introducido cualquier desviación.
+
+---
+
+## Estado actualizado de unidades MVC (2026-12-03)
+
+Este apartado registra la secuencia ejecutada contra el código real y prevalece sobre la numeración/estimaciones históricas anteriores cuando sean incompatibles. Las unidades antiguas del roadmap son propuestas, no autorización automática.
+
+| Unidad | Estado actual | Evidencia |
+|---|---|---|
+| MVC-00 | Aislamiento y baseline completados para MVC-01 y reutilizados en MVC-02 | `docs/architecture/mvc-unit-01/` y `docs/architecture/mvc-unit-02/BASELINE.md` |
+| MVC-01 | Integrada con restricciones; la consulta del siguiente número de consumo vive en servicio | `docs/architecture/mvc-unit-01/INTEGRATION_REPORT.md` |
+| MVC-02 | Integrada con restricciones no bloqueantes; `GET /racks` delega la consulta de turno al servicio; 9/9 caracterización | `docs/architecture/mvc-unit-02/INTEGRATION_REPORT.md` |
+| MVC-03 | Propuesta únicamente; no autorizada ni iniciada | `docs/architecture/mvc-unit-02/MVC-03_PROPOSAL.md` |
+
+El escaneo reproducible del 2026-12-03 enumeró 43 `*controller.js` con `rg --files` y buscó referencias a `database/models`, `sequelize`, `Op` y `.transaction(`. Se encontraron marcadores en ODC (`consumptionOrder.controller.js`) y Scrap (`scrap.controller.js`); Extrusión dejó de tenerlos tras MVC-02. Este conteo estático no equivale a análisis semántico de cada import ni certifica que no existan accesos indirectos.
+
+MVC-03 debe comenzar con caracterización y fragmentarse por lecturas/autorización, fronteras transaccionales, surtido QR/inventario/genealogía, cancelaciones/notificaciones y PDF. El flujo de surtido requiere QA aislada desechable y preservar locks, FIFO, ODC, equivalencias, genealogía y propagación `{ transaction }`. No iniciar descomposición de `extrusion.service.js` ni intervenir ODC/Scrap sin autorización específica.
+---
+
+## Seguimiento MVC-03 (2026-12-03)
+
+MVC-03A (listado ODC, solo lectura) está integrada: el controller delega alcance/filtros a ConsumptionOrderService y conserva getOrders(filters), includes, orden y contrato. Evidencia: docs/architecture/mvc-unit-03/.
+
+MVC-03B (creación), MVC-03C (estado/surtido/cancelación) y MVC-03D (notificaciones) permanecen bloqueadas hasta disponer de QA PostgreSQL descartable que permita validar commit, rollback, locks y atomicidad sin tocar DEV o QA persistente. MVC-03E, validación integral, pendiente. QA-ODC-PACK-001 permanece independiente y sin corrección.
+
+El escaneo estático actual enumera 43 controllers y conserva marcadores ORM en ODC y Scrap. No se intervino Scrap. La propuesta MVC-04 está en docs/architecture/mvc-unit-03/MVC-04_PROPOSAL.md. No iniciar MVC-04 sin autorización.

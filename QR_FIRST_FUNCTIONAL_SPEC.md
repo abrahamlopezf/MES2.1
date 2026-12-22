@@ -20,8 +20,8 @@
 | Salida de Extrusión | Un QR por rack/carrito, que puede consolidar PTI compatibles de una o más corridas. No por pieza. |
 | Telares | Un QR por tela o banda terminada. |
 | Laminado | Un QR por rollo producido. |
-| Lainer | Un QR por rollo producido; conservar sus reglas específicas aunque comparta lógica técnica con Laminado. |
-| Globo | Granularidad y proceso productivo pendientes de definición propia. No inferirlos de Lainer. |
+| Liner (Globo) | Proceso único con identificador histórico GLOBO; cada salida conserva su identidad y genealogía según la especificación activa. |
+
 
 ## 3. Solicitud, entrega y uso de QR
 
@@ -53,32 +53,32 @@ Corte selecciona proceso destino, producto compatible del catálogo de Telares, 
 
 No convertir metros a rollos mediante promedios ni fraccionar un rollo. Regla confirmada previamente por el cliente: para satisfacer metros se seleccionan rollos enteros compatibles y se suma su longitud real hasta cubrir la solicitud (ejemplo 30 m + 25 m cubren 50 m); reportar cantidad solicitada y longitud real total, sin alterar las longitudes. No inferir otras políticas de excedente.
 
-Laminado/Lainer pueden escanear varios QR en una operación de recogida. Validar compatibilidad, disponibilidad, ruta, solicitud, bloqueo de venta y unicidad de reserva; la misma pieza no puede recogerse concurrentemente dos veces. Conservar identidad original durante traslado. Para metros, distinguir explícitamente metros solicitados de la suma de longitudes reales de rollos reservados, despachados y recibidos.
+Laminado y Liner (Globo) pueden escanear varios QR en una operación de recogida cuando la especificación del proceso lo permita. Validar compatibilidad, disponibilidad, ruta, solicitud, bloqueo de venta y unicidad de reserva; la misma pieza no puede recogerse concurrentemente dos veces. Conservar identidad original durante traslado. Para metros, distinguir explícitamente metros solicitados de la suma de longitudes reales de rollos reservados, despachados y recibidos.
 
-## 7. Laminado y Lainer
+## 7. Laminado y Liner (Globo)
 
 Comparten mecanismos solo donde las reglas coincidan; conservar fórmulas, insumos, compatibilidad, fichas, parámetros, PTI y aceptación específicos. Confirmado para Laminado: un rollo de entrada puede producir N rollos de salida. El modelo debe poder representar varias entradas y salidas cuando una operación aprobada lo requiera; esto no afirma que la producción deba combinar varios insumos en cada corrida. Cada salida es un PTI/identidad individual con QR virgen propio, longitud real, peso si corresponde, ficha, usuarios/turno/fecha, corrida, entradas y consumos, solicitud, estado, ubicación e historial. No reusar QR de entrada ni duplicar consumo.
 
 Conservar el ancho del rollo entrante para Laminado conforme a lo comunicado. Los metros solicitados se atienden mediante rollos enteros reales; medir toda salida individual. Remanente: puede guardarse bajo custodia en WIP o registrarse como merma, de acuerdo con el flujo autorizado; no seleccionar ni inferir disposición automáticamente. Merma encontrada en el proceso se registra en kg, tipo de rollo, usuario, turno y detalle. Defecto detectado en Corte debe poder rastrearse a los datos del PTI y su fabricante.
 
-La fórmula documental de Laminado PP 75 / PE 25 es una proporción de referencia; no define tamaño de lote, unidad, factor de conversión ni rendimiento. La preparación de mezclas en contenedores QR de Laminado/Lainer sigue pendiente de confirmación.
+La fórmula documental de Laminado PP 75 / PE 25 es una proporción de referencia; no define tamaño de lote, unidad, factor de conversión ni rendimiento. La preparación de mezclas en contenedores QR de Laminado y Liner (Globo) sigue pendiente de confirmación.
 
-## 8. Lainer y Globo
+## 8. Identidad de Liner (Globo)
 
-Lainer es un flujo lógico específico con QR por rollo. La V2.0 distingue Globo como proceso aún sin reglas de salida propias; no copiar automáticamente fórmula, insumos, QR, aceptación ni ruta de Lainer. La documentación PDF contiene fórmulas rotuladas para Laminado y Liner; la definición de proceso para Globo permanece pendiente. No activar fichas borrador/inactivas ni inventar códigos PTI.
+Liner y Globo son dos denominaciones del mismo proceso industrial. Se conserva el identificador técnico/histórico GLOBO; no se crean área, módulo, catálogo, inventario, WIP, rol ni ruta independiente para Liner y Globo. Laminado sigue siendo el otro proceso distinto. No reutilizar automáticamente fórmulas ni parámetros de Laminado: las especificaciones PTI, materiales, transformaciones, capacidades, destinos y criterios de aceptación de Liner (Globo) deben pertenecer a su ficha activa. La ruta de Telares hacia GLOBO solo está permitida cuando la ficha activa autorice explícitamente esa ruta; no existe habilitación universal. No activar fichas borrador/inactivas ni inventar códigos PTI.
 
 ## 9. Escáner y genealogía
 
-El escáner general resuelve el tipo de unidad y ofrece solo información/acciones autorizadas para el usuario. Debe presentar atributos aplicables, historia, estado y ubicación, evitando valores vacíos y datos restringidos. Genealogía navegable bidireccional debe admitir múltiples padres y múltiples descendientes, registrar todos los insumos de transformación y no truncar silenciosamente la cadena. Ejemplos: lotes → preparación → contenedores → corridas/rack → Telares → rollos → Laminado/Lainer e insumos secundarios.
+El escáner general resuelve el tipo de unidad y ofrece solo información/acciones autorizadas para el usuario. Debe presentar atributos aplicables, historia, estado y ubicación, evitando valores vacíos y datos restringidos. Genealogía navegable bidireccional debe admitir múltiples padres y múltiples descendientes, registrar todos los insumos de transformación y no truncar silenciosamente la cadena. Ejemplos: lotes → preparación → contenedores → corridas/rack → Telares → rollos → Laminado/Liner (Globo) e insumos secundarios.
 
 ## 10. Pendientes que no se pueden inferir
 
 - Pesos promedio por pieza para productos de Extrusión.
 - Solapamiento y atribución cuando dos operadores trabajan simultáneamente el mismo tramo de Telares.
 - Política exacta de disposición de remanentes en cada contexto.
-- Configuración aprobada de PTI/fichas de Laminado, Lainer y Globo y sus criterios de aceptación faltantes.
-- Procedimiento de mezclas en contenedores QR para Laminado/Lainer.
-- Flujo específico de Globo, separado de Lainer.
+- Parámetros reales, fichas PTI, compatibilidades, rutas y criterios de aceptación de Laminado y Liner (Globo).
+- Procedimiento de mezclas en contenedores QR para Laminado y Liner (Globo).
+- Parámetros de operación de Liner (Globo) aún no confirmados; no representa un proceso adicional.
 - Estados concretos de solicitud/entrega/recepción de QR compatibles con el dominio existente.
 
 ## 11. Pruebas y criterio de validación

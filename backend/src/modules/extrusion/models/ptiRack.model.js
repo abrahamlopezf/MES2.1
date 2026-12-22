@@ -92,21 +92,32 @@ module.exports = (sequelize, DataTypes) => {
         defaultValue: null,
         comment: 'Tara medida del contenedor en kg; nula mientras no se confirme.',
       },
+      weighed_gross_weight_kg: { type: DataTypes.DECIMAL(12, 3), allowNull: true },
+      weighed_material_net_weight_kg: { type: DataTypes.DECIMAL(12, 3), allowNull: true },
+      weighed_quantity_spools: { type: DataTypes.DECIMAL(12, 3), allowNull: true },
+      weighed_at: { type: DataTypes.DATE, allowNull: true },
+      weighed_by: { type: DataTypes.INTEGER, allowNull: true },
       net_weight_kg: {
         type: DataTypes.VIRTUAL,
         get() {
           const qty = Number(this.getDataValue('current_quantity') || 0);
-          const unitW = Number(this.getDataValue('unit_weight_kg') || 0);
-          return Number((qty * unitW).toFixed(2));
+          const matchesBalance = this.getDataValue('weighed_at') != null
+            && Number(this.getDataValue('weighed_quantity_spools')) === qty;
+          if (matchesBalance) return Number(this.getDataValue('weighed_material_net_weight_kg'));
+          const pti = this.get('currentPtiProduct');
+          const netUnitWeight = Number(pti?.net_unit_weight_kg);
+          return Number.isFinite(netUnitWeight) && netUnitWeight > 0
+            ? Number((qty * netUnitWeight).toFixed(3))
+            : null;
         },
       },
       gross_weight_kg: {
         type: DataTypes.VIRTUAL,
         get() {
-          const tare = Number(this.getDataValue('tare_weight_kg') || 0);
           const qty = Number(this.getDataValue('current_quantity') || 0);
-          const unitW = Number(this.getDataValue('unit_weight_kg') || 0);
-          return Number((tare + (qty * unitW)).toFixed(2));
+          const matchesBalance = this.getDataValue('weighed_at') != null
+            && Number(this.getDataValue('weighed_quantity_spools')) === qty;
+          return matchesBalance ? Number(this.getDataValue('weighed_gross_weight_kg')) : null;
         },
       },
       total_value: {

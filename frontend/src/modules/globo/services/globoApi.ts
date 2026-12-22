@@ -56,14 +56,20 @@ export const globoApi = {
   transformRoll: async (payload: {
     roll_id: number;
     specification_id: number;
+    outputs?: Array<{ virgin_qr_code: string; meters_out: number; weight_out_kg: number }>;
+    idempotency_key?: string;
     meters_out?: number;
     weight_out_kg?: number;
-      scrap_meters?: number;
-      scrap_weight_kg?: number;
-      scrap_reason?: string;
+    scrap_meters?: number;
+    scrap_weight_kg?: number;
+    scrap_reason?: string;
+    virgin_qr_code?: string;
     notes?: string;
   }) => {
-    const res = await axiosClient.post('/globo/wip/transform-roll', payload);
+    const { idempotency_key, ...body } = payload;
+    const res = await axiosClient.post('/globo/wip/transform-roll', body, {
+      headers: idempotency_key ? { 'Idempotency-Key': idempotency_key } : undefined,
+    });
     return res.data;
   },
 };

@@ -1,7 +1,7 @@
 const { Op } = require('sequelize');
 const { prioritizeLegacyLots, getWholePackageAvailable } = require('./consumptionPackageAllocator');
 const { getActiveEquivalentMaterialIdsByName } = require('../materials/materialEquivalence');
-const { sequelize, Inventory, Material, Lote, User, Ranking, MaterialUnit } = require('../../database/models');
+const { sequelize, Inventory, Material, Lote, User, Ranking, MaterialUnit, MaterialConsumption } = require('../../database/models');
 const { throwHttpError, canViewCosts, getUserAreaId, isAdmin } = require('../../shared/security/accessRules');
 const inventoryDomainService = require('./inventoryDomain.service');
 
@@ -567,6 +567,21 @@ const getLoteDetails = async (id, currentUser) => {
     consumptions
   }, currentUser);
 };
+const getNextConsumptionOrderNumber = async () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const prefix = `VAL-MNL-${year}${month}-`;
+
+  const count = await MaterialConsumption.count({
+    where: {
+      order_number: { [Op.like]: `${prefix}%` }
+    }
+  });
+
+  return `${prefix}${String(count + 1).padStart(3, '0')}`;
+};
+
 const consumeMaterials = async (payload, currentUser) => {
   if (!payload.items || !payload.items.length) {
     throwHttpError('No hay materiales para consumir.', 400);
@@ -1622,6 +1637,7 @@ module.exports = {
   getInventory,
   getMaterialLotes,
   disposeLotes,
+  getNextConsumptionOrderNumber,
   consumeMaterials,
   changeLocation,
   getLoteDetails,

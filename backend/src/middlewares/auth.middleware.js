@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 
 const db = require('../database/models');
 const env = require('../config/env');
+const { isAllowedDuringForcedPasswordChange } = require('./forcedPasswordChangePolicy');
 const { errorResponse } = require('../shared/responses/apiResponse');
 
 const getTokenFromRequest = (req) => {
@@ -106,9 +107,14 @@ const authMiddleware = async (req, res, next) => {
       email: plainUser.email,
       role: plainUser.role,
       area: plainUser.role?.area || null,
+      must_change_password: Boolean(plainUser.must_change_password),
       subarea: plainUser.role?.subarea || null,
       permissions: plainUser.role?.permissions?.map((permission) => permission.code) || [],
     };
+
+    if (req.user.must_change_password && !isAllowedDuringForcedPasswordChange(req)) {
+      return errorResponse(res, 'Debes cambiar tu contraseña temporal antes de continuar.', [], 403);
+    }
 
     // Desliza la expiración absoluta cuando la sesión está activa. El cliente guarda
     // este JWT renovado; la sesión por inactividad se controla por separado.

@@ -49,7 +49,7 @@ const UsersPage: React.FC = () => {
   const isAreaAdmin = !isGlobalAdmin && isAreaAdminUser(currentUser);
   const isSupervisor = isSupervisorUser(currentUser);
   const isTelaresSupervisor = currentRoleCode === 'SUPERVISOR_TELARES';
-  const isWarehouseUser = !isGlobalAdmin && (['ADMIN_ALM', 'WAREHOUSEMAN'].includes(currentRoleCode) ||
+  const isWarehouseUser = !isGlobalAdmin && (['ADMIN_ALM', 'SUP_ALM', 'WAREHOUSEMAN'].includes(currentRoleCode) ||
                           currentUser?.area?.code === 'ALMACEN' ||
                           currentUser?.area?.code === 'ALM');
   const isExtrusionAdmin = !isGlobalAdmin && (['ADMIN_EXT', 'ADMIN_EXTRUSION'].includes(currentRoleCode) ||
@@ -80,7 +80,9 @@ const UsersPage: React.FC = () => {
   let roles = (rolesResponse?.data || []).filter((r: any) => isSuperAdmin || r.code !== 'SUPERADMIN');
 
   if (isSupervisor) {
-    if (isTelaresSupervisor) {
+    if (currentRoleCode === 'SUP_ALM') {
+      roles = roles.filter((r: any) => Number(r.area_id || r.area?.id) === 1 && Number(r.level) < Number(currentUser?.role?.level));
+    } else if (isTelaresSupervisor) {
       roles = roles.filter((r: any) => ['SUPERVISOR_TELARES', 'OPERADOR_TELARES'].includes(String(r.code || '').toUpperCase()));
     } else if (currentRoleCode === 'SUPERVISOR_EXTRUSION') {
       roles = roles.filter((r: any) => ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION'].includes(String(r.code || '').toUpperCase()));
@@ -121,13 +123,14 @@ const UsersPage: React.FC = () => {
         if (!isSuperAdmin && userIsSuperAdmin) return false;
 
         // Para usuarios de Almacén (ADMIN_ALM), solo se mostrarán los que son de almacén
-        if (isWarehouseUser) {
+        if (isWarehouseUser || currentRoleCode === 'SUP_ALM') {
           const areaUpper = (user.areaNombre || '').toUpperCase();
           const rolUpper = (user.rolNombre || '').toUpperCase();
           const isFromAlm = areaUpper.includes('ALMAC') || 
                             areaUpper === 'ALM' || 
                             rolUpper.includes('ALMAC') || 
-                            rolUpper.includes('WAREHOUSE');
+                            rolUpper.includes('WAREHOUSE') ||
+                            rolUpper.includes('SUP_ALM');
           if (!isFromAlm) return false;
         }
 
@@ -174,7 +177,7 @@ const UsersPage: React.FC = () => {
         return matchesSearch && matchesRole && matchesStatus;
       })
       .sort((a, b) => Number(a.id) - Number(b.id));
-  }, [users, searchTerm, roleFilter, statusFilter, isWarehouseUser, isExtrusionAdmin, isTelaresUser, isLaminadoAdmin, isGloboAdmin, isSuperAdmin]);
+  }, [users, searchTerm, roleFilter, statusFilter, isWarehouseUser, isExtrusionAdmin, isTelaresUser, isLaminadoAdmin, isGloboAdmin, isSuperAdmin, currentRoleCode]);
 
   const groupedUsers = useMemo(() => {
     const groups: Record<string, User[]> = {};
@@ -260,12 +263,12 @@ const UsersPage: React.FC = () => {
           <h1 className="text-3xl font-black text-foreground tracking-tight">Gestión de Usuarios</h1>
           <p className="text-muted-foreground font-semibold mt-1">{isExtrusionAdmin ? 'Consulta y administra únicamente usuarios de Extrusión.' : isTelaresUser ? 'Consulta y administra únicamente usuarios de Telares.' : 'Administra accesos, roles y áreas del personal.'}</p>
         </div>
-        <PermissionGate permission="users.create">
+        {(hasPermission('users.create') || currentRoleCode === 'SUP_ALM') && (
           <Button onClick={openCreateForm} size="lg" className="font-bold shadow-sm w-full md:w-auto h-12 text-sm shrink-0">
             <Plus className="w-5 h-5 mr-2" />
             Nuevo Usuario
           </Button>
-        </PermissionGate>
+        )}
       </div>
 
       <div className="space-y-4">

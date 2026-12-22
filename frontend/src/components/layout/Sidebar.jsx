@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuthStore } from "../../store/authStore";
 import { useUsersQuery } from "../../modules/users/hooks/useUsers";
@@ -37,7 +37,7 @@ const menuGroups = [
     isGroup: true,
     children: [
       { label: "Usuarios", path: "/users", icon: "group", permission: "users.read" },
-      { label: "Roles", path: "/roles", icon: "shield_person", permission: "roles.read", hiddenRoles: ["ADMIN_ALM", "WAREHOUSEMAN", "ADMIN_EXT", "ADMIN_EXTRUSION"] },
+      { label: "Roles", path: "/roles", icon: "shield_person", permission: ["roles.read", "users.read"], hiddenRoles: ["WAREHOUSEMAN", "ADMIN_EXT", "ADMIN_EXTRUSION"] },
       //{ label: "Áreas", path: "/areas", icon: "apartment", permission: "areas.read" }
     ]
   },
@@ -107,13 +107,14 @@ const menuGroups = [
     label: "Telares",
     icon: "factory",
     permission: "",
+    permissionExemptRoles: ["OPERADOR_TELARES"],
     allowedRoles: ["ADMIN_TELARES", "ADMIN_TEL", "SUPERVISOR_TELARES", "OPERADOR_TELARES"],
     hiddenRoles: ["ADMIN_ALM", "WAREHOUSEMAN", "ADMIN_EXT", "ADMIN_EXTRUSION", "ADMIN_GLOBO", "SUPERVISOR_GLOBO", "OPERADOR_GLOBO"],
     isGroup: true,
     children: [
       { label: "Catálogo Telas / Bandas", path: "/telares/catalogos", icon: "menu_book", permission: "" },
       { label: "Registros de Telares", path: "/production/viajero-tracker", icon: "history", permission: "" },
-      { label: "Terminal de Telares", path: "/production/telares", icon: "precision_manufacturing", permission: "" },
+      { label: "Terminal de Telares", path: "/production/telares", icon: "precision_manufacturing", permission: "", permissionExemptRoles: ["OPERADOR_TELARES"] },
       { label: "Órdenes de Consumo (ODC)", path: "/telares/odc?area_id=3&area_name=Telares", icon: "assignment", permission: "" },
       { label: "Control de Merma/Scrap", path: "/telares/scrap-control", icon: "scale", permission: "" }
     ]
@@ -189,18 +190,19 @@ const SidebarItem = ({ item, pendingUsersCount, isCollapsed, onExpand, onMobileC
   const isUserManagementAdmin = item.label === 'Gestión de Usuarios' && canManageUsers(user);
   hasAccess = hasAccess || isUserManagementAdmin;
   const isDeniedUserManagementGroup = item.label === 'Gestión de Usuarios' && isSupervisorUser(user);
-  const isExtrusionSupervisor = userRole === 'SUPERVISOR_EXTRUSION';
   const isTelaresSupervisor = userRole === 'SUPERVISOR_TELARES';
+  const isExtrusionSupervisor = userRole === 'SUPERVISOR_EXTRUSION';
   useEffect(() => {
     if (item.label === 'Gestión de Usuarios' && ['ADMIN_TELARES', 'ADMIN_TEL'].includes(userRole)) {
       setIsOpen(true);
     }
   }, [item.label, userRole]);
   const isGlobalAdmin = ADMIN_ROLES.includes(userRole);
+  const hasPermissionExemption = item.permissionExemptRoles?.includes(userRole);
   const isTelaresSupervisorHome = item.path === '/dashboard' && isSupervisorUser(user) && getUserAreaCode(user) === 'TELARES';
   const isHiddenForRole = item.hiddenRoles?.some(r => r.toUpperCase() === userRole);
   const isAllowedRole = isGlobalAdmin || !item.allowedRoles || item.allowedRoles.some(r => r.toUpperCase() === userRole);
-  if (isDeniedUserManagementGroup || (!hasAccess && !isGlobalAdmin && !isExtrusionSupervisor && !isTelaresSupervisor && !isTelaresSupervisorHome) || (isHiddenForRole && !isGlobalAdmin) || !isAllowedRole) return null;
+  if (isDeniedUserManagementGroup || (!hasAccess && !isGlobalAdmin && !isExtrusionSupervisor && !isTelaresSupervisor && !hasPermissionExemption && !isTelaresSupervisorHome) || (isHiddenForRole && !isGlobalAdmin) || !isAllowedRole) return null;
 
   if (!item.isGroup) {
     return (
@@ -287,11 +289,12 @@ const SidebarItem = ({ item, pendingUsersCount, isCollapsed, onExpand, onMobileC
             const isGlobalAdmin = ADMIN_ROLES.includes(userRole);
             const isAreaUserManager = canManageUsers(user) && !isGlobalAdmin;
             const isHiddenForRole = child.hiddenRoles?.some(r => r.toUpperCase() === userRole);
+            const hasPermissionExemption = child.permissionExemptRoles?.includes(userRole);
             const isAllowedRole = child.restrictToRoles
               ? child.allowedRoles?.some(r => r.toUpperCase() === userRole)
               : isGlobalAdmin || isExtrusionSupervisor || isTelaresSupervisor || !child.allowedRoles || child.allowedRoles.some(r => r.toUpperCase() === userRole);
             const isAreaUsersLink = isAreaUserManager && child.path === '/users';
-            if ((!hasChildAccess && !isGlobalAdmin && !isExtrusionSupervisor && !isTelaresSupervisor && !isAreaUsersLink) || (isHiddenForRole && !isGlobalAdmin) || !isAllowedRole) return null;
+            if ((!hasChildAccess && !isGlobalAdmin && !isExtrusionSupervisor && !isTelaresSupervisor && !hasPermissionExemption && !isAreaUsersLink) || (isHiddenForRole && !isGlobalAdmin) || !isAllowedRole) return null;
             if (child.onClick) {
               return (
                 <button
@@ -363,7 +366,6 @@ const Sidebar = ({ isOpen: mobileIsOpen, setIsOpen: setMobileIsOpen }) => {
   }, [isCollapsed]);
 
   const userRole = (typeof user?.role === 'string' ? user.role : (user?.role?.code || user?.role?.name))?.toUpperCase() || '';
-  const isExtrusionSupervisor = userRole === 'SUPERVISOR_EXTRUSION';
   const isExecutive = isAdminUser(user);
   const isSupervisor = isSupervisorUser(user);
   const userArea = getUserAreaCode(user);
@@ -392,7 +394,8 @@ const Sidebar = ({ isOpen: mobileIsOpen, setIsOpen: setMobileIsOpen }) => {
       // - Solo tiene acceso a su propia área (las demás áreas/procesos ocultos)
       // - Dashboard e Identidad y Lotes sí están disponibles (limitados)
       if (isSupervisor) {
-        if (group.label === 'Gestión de Usuarios') {
+        if (group.label === 'Gestión de Usuarios' && userRole === 'SUP_ALM') return true;
+        if (group.label === 'Gestión de Usuarios' && userRole !== 'SUP_ALM') {
           return false;
         }
         if (group.label === 'Dashboard' || group.label === 'Identidad y Lotes') {
@@ -466,7 +469,7 @@ const Sidebar = ({ isOpen: mobileIsOpen, setIsOpen: setMobileIsOpen }) => {
       if ((isWarehouseUser || isExtrusionAdmin || isTelaresAdmin) && group.label === 'Gestión de Usuarios') {
         return {
           ...group,
-          children: group.children?.filter(child => child.path === '/users')
+          children: group.children?.filter(child => child.path === '/users' || (userRole === 'ADMIN_ALM' && child.path === '/roles'))
         };
       }
       return group;

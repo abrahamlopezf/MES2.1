@@ -1,6 +1,7 @@
 'use strict';
 
 const { Op } = require('sequelize');
+const { MAX_OUTPUTS_PER_INPUT } = require('./rollTransformationOutputs');
 const { WipInventory, Lote, Material, MaterialUnit, QrCode, TraceableItem, TraceabilityMovement } = require('../../database/models');
 const { normalizeMaterialIdentityName, getActiveEquivalentMaterialIdsByName } = require('../materials/materialEquivalence');
 
@@ -110,6 +111,11 @@ const validateSpecificationPayload = (payload, area, { partial = false } = {}) =
 
   const input = payload.loom_roll_requirements || {};
   const bomIds = Array.isArray(input.allowed_bom_ids) ? input.allowed_bom_ids : [];
+  const maxOutputRolls = input.max_outputs_per_input == null ? 1 : Number(input.max_outputs_per_input);
+  if ((!partial || input.max_outputs_per_input != null)
+    && (!Number.isInteger(maxOutputRolls) || maxOutputRolls < 1 || maxOutputRolls > MAX_OUTPUTS_PER_INPUT)) {
+    errors.push('El máximo de rollos de salida por entrada debe ser un entero entre 1 y ' + MAX_OUTPUTS_PER_INPUT + '.');
+  }
   if ((!partial || payload.loom_roll_requirements !== undefined) && !bomIds.length) errors.push('Selecciona al menos un BOM de entrada compatible.');
   if (bomIds.some((id) => !Number.isInteger(Number(id)) || Number(id) <= 0)) errors.push('La selección de BOM contiene un identificador inválido.');
   const minWidth = Number(input.min_width_cm);

@@ -62,6 +62,7 @@ export interface PtiIngressPresenterProps {
   // Form inputs
   mixtureQr: string;
   selectedExtruderId: number | null;
+  ptiIngressDestination?: 'TELARES_BANDA' | 'TELARES_ROLLO' | null;
   rackQr: string;
   onRackQrChange: (val: string) => void;
   selectedPtiMaterialId: number | '';
@@ -72,7 +73,6 @@ export interface PtiIngressPresenterProps {
   onQuantityPiecesChange: (val: string) => void;
   scaleWeightKg: string;
   onScaleWeightKgChange: (val: string) => void;
-  computedPiecesFromScale: number;
   fullRackTarget: { rackCode: string | null; pieces: number } | null;
   unitPrice: string;
   onUnitPriceChange: (val: string) => void;
@@ -90,7 +90,6 @@ export interface PtiIngressPresenterProps {
   selectedRack: PtiRack | null;
   selectedFormula: Formula | null;
   theoreticalWeightPerPiece: number;
-  estimatedRawMaterialConsumedKg: number;
   // Submitting & Results
   onSubmitIngress: () => Promise<ScanRackPtiResponse | undefined>;
   isSubmitting: boolean;
@@ -107,8 +106,10 @@ export interface PtiIngressPresenterProps {
   extrusionWip?: { total_kg: number; items: any[]; mixtures?: any[]; mixtures_total_kg?: number; mixtures_total_value?: number } | null;
   costIndex: number;
   onCostIndexChange: (val: number) => void;
-  onUpdateRackPrice: (rackId: number, payload: { unit_price?: number; unit_weight_kg?: number | null }) => Promise<void>;
+  onUpdateRackPrice: (rackId: number, payload: { unit_price?: number }) => Promise<void>;
   isUpdatingRackPrice: boolean;
+  onWeighRack: (rackId: number, payload: { gross_weight_kg: number; rack_tare_weight_kg: number }) => Promise<any>;
+  isWeighingRack: boolean;
   onDispatchToWarehouse: (rackId: number, payload: { quantity_pieces?: number; weight_kg?: number; notes?: string }) => Promise<any>;
   isDispatchingToWarehouse: boolean;
   canRegisterSale: boolean;
@@ -125,6 +126,7 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   onRefresh,
   mixtureQr,
   selectedExtruderId,
+  ptiIngressDestination = null,
   rackQr,
   onRackQrChange,
   selectedPtiMaterialId,
@@ -134,7 +136,6 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   onQuantityPiecesChange,
   scaleWeightKg,
   onScaleWeightKgChange,
-  computedPiecesFromScale,
   fullRackTarget,
   unitPrice,
   onUnitPriceChange,
@@ -151,7 +152,6 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   selectedRack,
   selectedFormula,
   theoreticalWeightPerPiece,
-  estimatedRawMaterialConsumedKg,
   onSubmitIngress,
   isSubmitting,
   lastBackflushingResult,
@@ -168,6 +168,8 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   onCostIndexChange,
   onUpdateRackPrice,
   isUpdatingRackPrice,
+  onWeighRack,
+  isWeighingRack,
   onDispatchToWarehouse,
   isDispatchingToWarehouse,
   canRegisterSale,
@@ -183,7 +185,7 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   // Pestaña Activa: INGRESS (Operador), RACKS (Mapa de piso), BALANCE (Auditoría/Finanzas)
   const [activeTab, setActiveTab] = React.useState<'INGRESS' | 'RACKS' | 'BALANCE'>('INGRESS');
   const selectedPtiProduct = ptiProducts.find((product) => product.id === Number(selectedPtiMaterialId));
-  const knownPtiUnitWeight = Number(selectedPtiProduct?.unit_weight_kg || 0);
+  const knownPtiUnitWeight = Number(selectedPtiProduct?.net_unit_weight_kg || 0);
 
   // Filtros de Racks en Pestaña 2
   const [rackFilter, setRackFilter] = React.useState<'ALL' | 'VACIO' | 'DISPONIBLE' | 'LLENO'>('ALL');
@@ -217,26 +219,27 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
   const [saleExitScannedQr, setSaleExitScannedQr] = React.useState('');
 
 
-  // Modal para edición manual de Precio y Peso por Rack
+  // Precio del rack y pesaje físico son operaciones distintas.
   const [isEditRackModalOpen, setIsEditRackModalOpen] = React.useState(false);
   const [editingRack, setEditingRack] = React.useState<PtiRack | null>(null);
   const [editUnitPrice, setEditUnitPrice] = React.useState('');
-  const [editUnitWeightKg, setEditUnitWeightKg] = React.useState('');
+  const [weighingRack, setWeighingRack] = React.useState<PtiRack | null>(null);
+  const [isWeighRackModalOpen, setIsWeighRackModalOpen] = React.useState(false);
+  const [measuredGrossKg, setMeasuredGrossKg] = React.useState('');
+  const [measuredRackTareKg, setMeasuredRackTareKg] = React.useState('');
 
   // Sin peso unitario definido, el modo báscula pide capturar las bobinas
   // contadas manualmente; ese valor también debe habilitar el botón de ingreso.
+  const hasServerEstimatedPieces = ingressMode === 'WEIGHT' && knownPtiUnitWeight > 0;
+  const measuredScaleWeight = Number(scaleWeightKg);
+  const hasValidScaleWeight = Number.isFinite(measuredScaleWeight) && measuredScaleWeight > 0;
   const pieces = ingressMode === 'FULL_RACK'
     ? (fullRackTarget?.pieces || 0)
-    : ingressMode === 'WEIGHT'
-      ? (knownPtiUnitWeight > 0 ? computedPiecesFromScale : (Number(quantityPieces) || 0))
+    : hasServerEstimatedPieces
+      ? 0
       : (Number(quantityPieces) || 0);
-  const expectedRoute = selectedPtiProduct
-    ? (selectedPtiProduct.telares_subarea_code === 'TELARES_BANDA' || (!selectedPtiProduct.telares_subarea_code && Number(selectedQueue?.extruder_id) === 1)
-      ? 'TELARES_BANDA'
-      : selectedPtiProduct.telares_subarea_code === 'TELARES_ROLLO' || (!selectedPtiProduct.telares_subarea_code && [2, 4, 5].includes(Number(selectedQueue?.extruder_id)))
-        ? 'TELARES_ROLLO'
-        : null)
-    : null;
+  const ptiOutsideTelares = selectedPtiProduct?.telares_subarea_code === 'NO_APLICA';
+  const expectedRoute = selectedPtiProduct && !ptiOutsideTelares ? ptiIngressDestination : null;
   const rackAssignmentPreview = React.useMemo(() => {
     return buildPtiRackAssignmentPreview({
       racks,
@@ -246,16 +249,22 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
       selectedRackId: selectedRack?.id ?? null,
     });
   }, [racks, selectedPtiProduct, pieces, expectedRoute, selectedRack]);
-  const isIngressSubmitDisabled = isSubmitting || !selectedPtiMaterialId || pieces <= 0 || !expectedRoute || rackAssignmentPreview.remaining > 0;
+  const requiresPhysicalAllocationPreview = !hasServerEstimatedPieces;
+  const isIngressSubmitDisabled = isSubmitting || !selectedPtiMaterialId
+    || (hasServerEstimatedPieces ? !hasValidScaleWeight : pieces <= 0)
+    || !expectedRoute
+    || (requiresPhysicalAllocationPreview && rackAssignmentPreview.remaining > 0);
   const ingressSubmitHint = !selectedPtiMaterialId
     ? 'Selecciona el PTI'
-    : pieces <= 0
-      ? 'Captura cantidad'
-      : !expectedRoute
-        ? 'Configura el destino del PTI'
-        : rackAssignmentPreview.remaining > 0
-          ? 'Completa la asignación de racks'
-          : 'Confirmar ingreso a rack';
+    : hasServerEstimatedPieces && !hasValidScaleWeight
+      ? 'Captura peso neto medido'
+      : !hasServerEstimatedPieces && pieces <= 0
+        ? 'Captura cantidad'
+        : !expectedRoute
+          ? 'Configura el destino del PTI'
+          : requiresPhysicalAllocationPreview && rackAssignmentPreview.remaining > 0
+            ? 'Completa la asignación de racks'
+            : 'Confirmar ingreso a rack';
 
   // Atajos para sumar piezas rápidamente
   const handleAddPieces = (delta: number) => {
@@ -267,8 +276,14 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
     e.stopPropagation();
     setEditingRack(rack);
     setEditUnitPrice((rack.unit_price || 0).toString());
-    setEditUnitWeightKg(rack.unit_weight_kg == null ? '' : String(rack.unit_weight_kg));
     setIsEditRackModalOpen(true);
+  };
+
+  const handleOpenWeighRack = (rack: PtiRack) => {
+    setWeighingRack(rack);
+    setMeasuredGrossKg('');
+    setMeasuredRackTareKg(rack.tare_weight_kg == null ? '' : String(rack.tare_weight_kg));
+    setIsWeighRackModalOpen(true);
   };
 
   const confirmScannedRack = (value: string) => {
@@ -292,12 +307,29 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
     try {
       await onUpdateRackPrice(editingRack.id, {
         unit_price: Number(editUnitPrice) || 0,
-        unit_weight_kg: editUnitWeightKg === '' ? null : Number(editUnitWeightKg)
       });
       setIsEditRackModalOpen(false);
       setEditingRack(null);
     } catch {
       // handled
+    }
+  };
+
+  const handleSubmitWeighRack = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!weighingRack) return;
+    const grossWeight = Number(measuredGrossKg);
+    const rackTareWeight = Number(measuredRackTareKg);
+    if (!Number.isFinite(grossWeight) || grossWeight <= 0 || measuredRackTareKg === '' || !Number.isFinite(rackTareWeight) || rackTareWeight < 0) return;
+    try {
+      await onWeighRack(weighingRack.id, {
+        gross_weight_kg: grossWeight,
+        rack_tare_weight_kg: rackTareWeight,
+      });
+      setIsWeighRackModalOpen(false);
+      setWeighingRack(null);
+    } catch {
+      // The container surfaces the server's actionable error.
     }
   };
 
@@ -747,7 +779,7 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                   <div className="min-h-14 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="min-w-0">
                       <strong className="block break-words text-sm text-foreground">{selectedPtiProduct.code} · {selectedPtiProduct.name}</strong>
-                      <span className="text-xs text-muted-foreground">Color: {selectedPtiProduct.color || 'sin definir'} · {selectedPtiProduct.unit_weight_kg == null ? 'peso unitario pendiente' : `${Number(selectedPtiProduct.unit_weight_kg).toFixed(3)} kg/pza`}</span>
+                      <span className="text-xs text-muted-foreground">Color: {selectedPtiProduct.color || 'sin definir'} · {selectedPtiProduct.net_unit_weight_kg == null ? 'peso neto por carrete pendiente' : `${Number(selectedPtiProduct.net_unit_weight_kg).toFixed(3)} kg netos/carrete`}</span>
                     </span>
                     <Badge variant="outline" className="min-h-7 shrink-0 border-primary/40 text-primary">Automático · no editable</Badge>
                   </div>
@@ -764,9 +796,7 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
               {selectedPtiProduct && (
                 <p className="text-xs leading-snug text-muted-foreground">
                   <strong className="text-foreground">Destino:</strong>{' '}
-                  {selectedPtiProduct.telares_subarea_code === 'NO_APLICA'
-                    ? 'Fuera de Telares'
-                    : expectedRoute ? PTI_DESTINATION_LABELS[expectedRoute] : 'Por definir'}
+                  {ptiOutsideTelares ? 'Fuera de Telares' : expectedRoute ? PTI_DESTINATION_LABELS[expectedRoute] : 'Por definir'}
                   {' · '}La ruta final se define en Telares.
                 </p>
               )}
@@ -775,12 +805,12 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="text-sm font-black text-foreground">Asignación prevista de racks</strong>
                   <span className="text-xs font-bold text-muted-foreground">
-                    {selectedPtiProduct?.telares_subarea_code === 'NO_APLICA'
-                      ? 'Fuera de Telares'
-                      : expectedRoute ? PTI_DESTINATION_LABELS[expectedRoute] : 'Destino pendiente'}
+                    {ptiOutsideTelares ? 'Fuera de Telares' : expectedRoute ? PTI_DESTINATION_LABELS[expectedRoute] : 'Destino pendiente'}
                   </span>
                 </div>
-                {rackAssignmentPreview.allocations.length > 0 ? (
+                {hasServerEstimatedPieces ? (
+                  <p className="text-sm text-muted-foreground">El backend estimará las piezas con el peso neto medido y el estándar confirmado; también validará capacidad y QR antes de guardar.</p>
+                ) : rackAssignmentPreview.allocations.length > 0 ? (
                   <ul className="space-y-1.5">
                     {rackAssignmentPreview.allocations.map(({ rack, pieces: assigned }) => (
                       <li key={rack.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2 text-sm">
@@ -932,13 +962,21 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                   </div>
 
                   {/* Estimación de Peso Total */}
-                  <div className="p-3 bg-muted/20 border border-border rounded-xl text-xs font-bold text-muted-foreground flex justify-between items-center">
-                    <span>Peso total estimado en báscula:</span>
-                    <strong className="font-mono text-foreground text-sm">
-                      {knownPtiUnitWeight > 0 ? `${((Number(quantityPieces) || 0) * knownPtiUnitWeight).toFixed(2)} KG` : 'Peso unitario pendiente'}
-                    </strong>
-                  </div>
-                  {knownPtiUnitWeight <= 0 && <p className="text-xs text-amber-700 dark:text-amber-300">Registra el peso estándar de este PTI en su catálogo para calcular el peso estimado.</p>}
+                  {knownPtiUnitWeight > 0 ? (
+                    <div className="p-3 bg-muted/20 border border-border rounded-xl text-xs font-bold text-muted-foreground flex justify-between items-center">
+                      <span>Peso total estimado con el estándar confirmado:</span>
+                      <strong className="font-mono text-foreground text-sm">{knownPtiUnitWeight.toFixed(3)} kg netos/carrete</strong>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
+                      <label className="block text-xs font-black uppercase text-foreground" htmlFor="pti-ingress-measured-weight">Peso neto medido en báscula *</label>
+                      <div className="flex items-stretch rounded-xl border-2 border-border bg-background overflow-hidden focus-within:ring-2 focus-within:ring-primary">
+                        <input id="pti-ingress-measured-weight" type="number" step="0.001" min="0.001" placeholder="Captura kg medidos" value={scaleWeightKg} onChange={(e) => onScaleWeightKgChange(e.target.value)} className="w-full h-14 px-4 text-right font-mono font-black text-2xl text-foreground outline-none bg-transparent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" />
+                        <span className="flex items-center px-4 border-l border-border bg-muted/40 text-sm font-black text-muted-foreground">KG</span>
+                      </div>
+                      <p className="text-sm text-amber-800 dark:text-amber-200">Sin estándar confirmado, registra el conteo físico y el peso medido. El sistema no estima una conversión.</p>
+                    </div>
+                  )}
                 </div>
               ) : (
                 /* Input Modo 2: Peso en Báscula */
@@ -962,18 +1000,19 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                       KG
                     </div>
                   </div>
-                  <p className="text-sm text-muted-foreground">Conversión con peso estándar del catálogo: <strong className="font-mono text-foreground">{knownPtiUnitWeight > 0 ? `${computedPiecesFromScale} pzas · ${(computedPiecesFromScale * knownPtiUnitWeight).toFixed(3)} kg estándar` : 'falta configurar el peso estándar del PTI'}</strong></p>
-                  <p className="text-xs text-muted-foreground">El peso de báscula se conserva como peso neto medido; el número de piezas se estima redondeando con el estándar del PTI.</p>
-
-                  <div className="p-3 bg-primary/10 border border-primary/30 rounded-xl flex items-center justify-between text-xs font-bold text-foreground">
-                    <span>
-                      Peso estándar por bobina: <strong>{knownPtiUnitWeight > 0 ? `${knownPtiUnitWeight.toFixed(3)} kg/pza` : 'Pendiente en Catálogo de PTI'}</strong>
-                    </span>
-                    {knownPtiUnitWeight > 0 && <span className="text-primary font-mono font-black text-sm">
-                      → Equivale a: {computedPiecesFromScale} bobinas
-                    </span>}
-                  </div>
-                  {knownPtiUnitWeight <= 0 && <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">No se puede convertir peso a piezas sin el peso estándar del PTI. Completa ese dato en el catálogo.</p>}
+                  {knownPtiUnitWeight > 0 ? (
+                    <>
+                      <p className="text-sm text-muted-foreground">Estándar neto confirmado: <strong className="font-mono text-foreground">{knownPtiUnitWeight.toFixed(3)} kg/carrete</strong></p>
+                      <p className="text-xs text-muted-foreground">El backend estima y valida el conteo al confirmar; conserva el peso neto medido.</p>
+                      <div className="p-3 bg-primary/10 border border-primary/30 rounded-xl text-xs font-bold text-foreground">Peso estándar neto por carrete: <strong>{knownPtiUnitWeight.toFixed(3)} kg/pza</strong> · El conteo lo calcula el backend</div>
+                    </>
+                  ) : (
+                    <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
+                      <label className="block text-xs font-black uppercase text-foreground" htmlFor="pti-ingress-physical-count">Conteo físico de bobinas *</label>
+                      <input id="pti-ingress-physical-count" type="number" min="1" step="1" placeholder="Cuenta las bobinas del rack" value={quantityPieces} onChange={(e) => onQuantityPiecesChange(e.target.value)} className="w-full h-14 rounded-lg border-2 border-border bg-background px-4 text-center font-mono text-2xl font-black text-foreground" />
+                      <p className="text-sm text-amber-800 dark:text-amber-200">El sistema guarda el peso medido y el conteo capturado; no calcula piezas desde kg sin un estándar confirmado.</p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1258,15 +1297,19 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                       {rack.destination_route && <strong className="mt-1 block text-xs font-black uppercase text-primary">Destino: {PTI_DESTINATION_LABELS[rack.destination_route]}</strong>}
                     </div>
 
-                    {/* Datos Financieros */}
-                    <div className={`grid ${canViewCosts ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1'} gap-3 text-sm font-bold pt-1`}>
+                    {/* Pesos configurados y pesaje físico son datos distintos. */}
+                    <div className={`grid ${canViewCosts ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'} gap-3 text-sm font-bold pt-1`}>
                       {canViewCosts && <div>
                         <span className="text-muted-foreground text-xs block">Precio por bobina:</span>
                         <span className="font-mono text-foreground">${rack.unit_price || 0} MXN</span>
                       </div>}
                       <div>
-                        <span className="text-muted-foreground text-xs block">Peso por bobina:</span>
-                        <span className="font-mono text-foreground">{rack.unit_weight_kg == null ? 'Pendiente' : `${rack.unit_weight_kg} kg`}</span>
+                        <span className="text-muted-foreground text-xs block">Peso estándar neto por carrete:</span>
+                        <span className="font-mono text-foreground">{rack.currentPtiProduct?.net_unit_weight_kg == null ? 'Pendiente de configurar en catálogo PTI' : `${Number(rack.currentPtiProduct.net_unit_weight_kg).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg`}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground text-xs block">Último pesaje del saldo actual:</span>
+                        <span className="font-mono text-foreground">{rack.weighing_matches_balance && rack.net_weight_kg != null ? `${Number(rack.net_weight_kg).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg netos · ${Number(rack.gross_weight_kg).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg brutos` : 'Pendiente de pesar este saldo'}</span>
                       </div>
                       {canViewCosts && <div><span className="text-muted-foreground text-xs block">Costo por kg:</span><span className="font-mono text-foreground">{rack.unit_cost_per_kg == null ? 'Pendiente' : `$${Number(rack.unit_cost_per_kg).toFixed(4)}/kg`}</span></div>}
                     </div>
@@ -1288,6 +1331,17 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                     <Button
                       type="button"
                       size="sm"
+                      variant="outline"
+                      onClick={() => handleOpenWeighRack(rack)}
+                      disabled={Number(rack.current_quantity) <= 0 || !rack.current_pti_product_id || isWeighingRack}
+                      className="min-h-11 h-auto w-full min-w-0 justify-center whitespace-normal px-2 py-2 text-center text-sm leading-tight font-bold border-border sm:w-auto sm:gap-1.5 sm:px-3"
+                      aria-label={`Registrar pesaje del rack ${rack.rack_code}`}
+                    >
+                      <Scale className="h-4 w-4" /> Registrar pesaje
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
                       onClick={() => handlePickRackForIngress(rack)}
                       disabled={isLleno || hasUnidentifiedPti}
                       className={`min-h-11 h-auto w-full min-w-0 flex-1 justify-center whitespace-normal px-2 py-2 text-center text-sm leading-tight font-bold sm:gap-1.5 sm:px-3 ${hasUnidentifiedPti ? 'bg-destructive/10 text-destructive border border-destructive/40' : 'bg-primary text-primary-foreground'}`}
@@ -1301,9 +1355,9 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                       size="sm"
                       variant="outline"
                       onClick={(e) => handleOpenEditRack(rack, e)}
-                      aria-label={`Editar valores del rack ${rack.rack_code}`}
+                      aria-label={`Editar precio del rack ${rack.rack_code}`}
                       className="min-h-11 min-w-11 w-full px-3 text-sm font-bold border-border min-[360px]:col-span-2 sm:col-span-1 sm:w-11"
-                      title="Editar precio histórico y peso por bobina"
+                      title="Editar precio del rack"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       <span className="sm:hidden">Editar rack</span>
@@ -1609,17 +1663,17 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
       )}
 
       {/* ========================================================= */}
-      {/* MODAL 1: EDITAR PRECIO Y PESO POR RACK (SUPERVISIÓN) */}
+      {/* MODAL: EDITAR PRECIO DEL RACK */}
       {/* ========================================================= */}
       <Dialog open={isEditRackModalOpen} onOpenChange={setIsEditRackModalOpen}>
         <DialogContent className="min-w-0 sm:max-w-md bg-card border-2 border-border text-foreground">
           <DialogHeader className="min-w-0 pr-12 text-left">
             <DialogTitle className="text-lg font-black uppercase flex items-center gap-2">
               <DollarSign className="h-5 w-5 text-primary" />
-              Editar Precio y Peso — {editingRack?.rack_code}
+              Editar precio — {editingRack?.rack_code}
             </DialogTitle>
             <DialogDescription className="text-xs font-semibold text-muted-foreground">
-              Ajusta el precio unitario ($ MXN) y peso por bobina (kg) para el cálculo de valorización y báscula.
+              El peso estándar se configura en el catálogo PTI; el pesaje físico se registra por separado.
             </DialogDescription>
           </DialogHeader>
 
@@ -1634,21 +1688,6 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                 min="0"
                 value={editUnitPrice}
                 onChange={(e) => setEditUnitPrice(e.target.value)}
-                required
-                className="font-mono font-bold"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-black uppercase text-foreground">
-                Peso Unitario por Pieza / Bobina (Kg) *
-              </label>
-              <Input
-                type="number"
-                step="0.05"
-                min="0.1"
-                value={editUnitWeightKg}
-                onChange={(e) => setEditUnitWeightKg(e.target.value)}
                 required
                 className="font-mono font-bold"
               />
@@ -1670,6 +1709,42 @@ export const PtiIngressPresenter: React.FC<PtiIngressPresenterProps> = ({
                 className="font-bold bg-primary text-primary-foreground"
               >
                 {isUpdatingRackPrice ? 'Guardando...' : 'Guardar Cambios'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isWeighRackModalOpen} onOpenChange={(open) => { setIsWeighRackModalOpen(open); if (!open) setWeighingRack(null); }}>
+        <DialogContent className="min-w-0 sm:max-w-md bg-card border-2 border-border text-foreground">
+          <DialogHeader className="min-w-0 pr-12 text-left">
+            <DialogTitle className="text-lg font-black uppercase flex items-center gap-2">
+              <Scale className="h-5 w-5 text-primary" />
+              Pesar rack · {weighingRack?.rack_code}
+            </DialogTitle>
+            <DialogDescription className="text-sm font-semibold text-muted-foreground">
+              Captura lo que muestra la báscula y la tara real del rack vacío. El sistema registra el neto; no cambia la cantidad física de carretes.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSubmitWeighRack} className="space-y-4 pt-2">
+            <div className="rounded-lg border border-border bg-muted/30 p-3 text-sm">
+              <p><strong>PTI:</strong> {weighingRack?.currentPtiProduct?.code || 'Sin PTI'}</p>
+              <p><strong>Carretes en este pesaje:</strong> {weighingRack?.current_quantity ?? '—'}</p>
+              <p><strong>Peso estándar neto:</strong> {weighingRack?.currentPtiProduct?.net_unit_weight_kg == null ? 'Pendiente de configurar' : `${Number(weighingRack.currentPtiProduct.net_unit_weight_kg).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg/carrete`}</p>
+            </div>
+            <label className="block space-y-1.5 text-sm font-bold">
+              Peso bruto indicado por la báscula (kg)
+              <Input type="number" inputMode="decimal" min="0.001" step="0.001" value={measuredGrossKg} onChange={(event) => setMeasuredGrossKg(event.target.value)} required className="min-h-12 font-mono text-base" />
+            </label>
+            <label className="block space-y-1.5 text-sm font-bold">
+              Tara medida del rack vacío (kg)
+              <Input type="number" inputMode="decimal" min="0" step="0.001" value={measuredRackTareKg} onChange={(event) => setMeasuredRackTareKg(event.target.value)} required className="min-h-12 font-mono text-base" />
+            </label>
+            <p className="text-xs leading-relaxed text-muted-foreground">Si falta la tara vacía de carrete configurada para el PTI, el servidor rechazará el pesaje neto y señalará el dato requerido.</p>
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => { setIsWeighRackModalOpen(false); setWeighingRack(null); }}>Cancelar</Button>
+              <Button type="submit" disabled={isWeighingRack || !measuredGrossKg || measuredRackTareKg === ''} className="min-h-11 font-bold">
+                {isWeighingRack ? 'Guardando pesaje…' : 'Guardar pesaje'}
               </Button>
             </DialogFooter>
           </form>

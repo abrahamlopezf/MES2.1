@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { planFifoPackageAllocations } = require('../src/modules/warehouse/consumptionPackageAllocator');
+const { getFormulaOutputColorLabel, normalizeOutputColor } = require('../src/modules/extrusion/services/formulaColorRules');
 
 test('las ODC respetan empaques FIFO y Extrusión consume primero PP de WIP (fixtures revertidos)', {
   skip: process.env.RUN_EXTRUSION_PP_PACKAGE_INTEGRATION !== '1',
@@ -14,8 +15,9 @@ test('las ODC respetan empaques FIFO y Extrusión consume primero PP de WIP (fix
   const extrusionService = require('../src/modules/extrusion/extrusion.service');
   const { Op } = require('sequelize');
   const { sequelize } = models;
+  const { verifyDisposableTestTarget } = require('../src/config/dbGuard');
 
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(sequelize.config.host), 'La prueba solo puede usar PostgreSQL local.');
+  await verifyDisposableTestTarget(sequelize);
   sequelize.options.logging = false;
 
   const genericPlan = planFifoPackageAllocations([
@@ -26,12 +28,21 @@ test('las ODC respetan empaques FIFO y Extrusión consume primero PP de WIP (fix
   const user = await models.User.findOne({ where: { is_active: true }, attributes: ['id'] });
   const warehouse = await models.Area.findOne({ where: { code: 'ALMACEN' }, attributes: ['id'] });
   const extrusion = await models.Area.findOne({ where: { code: 'EXTRUSION', is_active: true }, attributes: ['id'] });
-  const formula = await models.Formula.findByPk(16, {
+  const formula = await models.Formula.findOne({
+    where: { code: 'F-EXT-ROJO' },
     include: [{ model: models.FormulaIngredient, as: 'ingredients', include: [{ model: models.Material, as: 'material' }] }],
   });
   const batch = await models.QrBatch.findOne({ attributes: ['id'] });
-  assert.ok(user && warehouse && extrusion && formula && batch, 'Faltan usuario, áreas, fórmula 16 o lote de QR local.');
+  assert.ok(user && warehouse && extrusion && formula && batch, 'Faltan usuario, áreas, fórmula roja o lote de QR local.');
   assert.ok(formula.is_active, 'La fórmula de prueba debe estar activa.');
+  const formulaOutputColor = getFormulaOutputColorLabel(formula);
+  assert.ok(formulaOutputColor, 'La fórmula debe declarar un color de salida.');
+  const activeOutputPtis = await models.PtiProduct.findAll({
+    where: { formula_id: formula.id, is_active: true },
+    attributes: ['color'],
+  });
+  assert.ok(activeOutputPtis.some((pti) => normalizeOutputColor(pti.color) === normalizeOutputColor(formulaOutputColor)),
+    `Falta un PTI activo de color ${formulaOutputColor} enlazado a la fórmula ${formula.code}.`);
 
   const ppIngredient = formula.ingredients.find((ingredient) => {
     const name = String(ingredient.material?.name || '').trim().toUpperCase();
@@ -41,6 +52,27 @@ test('las ODC respetan empaques FIFO y Extrusión consume primero PP de WIP (fix
   const ppMaterialId = Number(ppIngredient.material_id);
   const expectedPpKg = Number(ppIngredient.quantity);
   const expectedPpFromSiloKg = Number(Math.max(0, expectedPpKg - 50).toFixed(3));
+  const readColorGuardState = async () => {
+    const [preparationCount, inventory, wipKg, silos] = await Promise.all([
+      models.ProcessPreparation.count({ where: { formula_id: formula.id } }),
+      models.Inventory.findOne({ where: { material_id: ppMaterialId }, attributes: ['amount'] }),
+      models.WipInventory.sum('amount', { where: { material_id: ppMaterialId, area_id: extrusion.id } }),
+      models.Silo.findAll({ where: { is_active: true, is_extrusion_feed: true }, attributes: ['id', 'current_stock_kg'] }),
+    ]);
+    return {
+      preparationCount,
+      inventoryAmount: Number(inventory?.amount || 0),
+      wipKg: Number(Number(wipKg || 0).toFixed(3)),
+      siloStocks: silos.map((silo) => [Number(silo.id), Number(silo.current_stock_kg || 0)]),
+    };
+  };
+  const incompatibleOutputColor = normalizeOutputColor(formulaOutputColor) === 'blanco' ? 'Rojo' : 'Blanco';
+  const beforeColorRejection = await readColorGuardState();
+  await assert.rejects(
+    () => extrusionService.mixFormula({ formula_id: formula.id, output_color: incompatibleOutputColor }, user.id),
+    (error) => error.statusCode === 409 && /no corresponde a la fórmula/i.test(error.message),
+  );
+  assert.deepEqual(await readColorGuardState(), beforeColorRejection, 'El rechazo del color incompatible no debe alterar preparación, inventario, WIP ni silos.');
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
   const previousTransaction = sequelize.transaction;
   const rollbackMarker = new Error('QA_ROLLBACK_FIXTURES');
@@ -196,7 +228,7 @@ test('las ODC respetan empaques FIFO y Extrusión consume primero PP de WIP (fix
 
           const mixResult = await extrusionService.mixFormula({
             formula_id: formula.id,
-            output_color: 'Blanco',
+            output_color: formulaOutputColor,
             extruder_id: 4,
             container_count: 1,
             container_qr_codes: [mixContainer.qr_code],

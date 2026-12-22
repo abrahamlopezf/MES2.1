@@ -4,9 +4,8 @@ import { SubmitReceptionCommand } from './commands';
 import { useMaterialListQuery } from '../materials/hooks/useMaterialListQuery';
 import { useOperationalAreasQuery, useSuppliersQuery } from '../materials/hooks/useMaterialsQueries';
 import { TFCard, TFButton, TFInput, TFBadge, TFSelect } from '../../components/tf-ui';
-import { PackageOpen, ArrowLeft, Hash, Layers, Calendar, QrCode, Sparkles, ExternalLink, AlertCircle } from '@/design-system/components/Icon/googleIconCompat';
+import { PackageOpen, ArrowLeft, Hash, Calendar, QrCode, Sparkles, ExternalLink, AlertCircle } from '@/design-system/components/Icon/googleIconCompat';
 import { SearchSelect } from '../../design-system/components/Input/SearchSelect';
-import { tokens } from '../../design-system/foundation/tokens';
 import { useNavigate, Link } from 'react-router-dom';
 
 export const ReceptionWorkspace = ({
@@ -14,6 +13,7 @@ export const ReceptionWorkspace = ({
   onDispatch,    // function para enviar transiciones a la máquina de estados
   onCommand,     // function para despachar Command Objects (Ej. SubmitReceptionCommand)
   data,          // Payload resuelto por el Runtime (Ej. { qrCode: 'QR-001', materialId?: 15, ... })
+  errorMessage,
   onExit         // function para salir del módulo (volver atrás)
 }) => {
 
@@ -51,7 +51,7 @@ export const ReceptionWorkspace = ({
   }, [operationalAreasData]);
 
   // Fetch suppliers
-  const { data: suppliersData = { items: [] }, isLoading: isLoadingSuppliers } = useSuppliersQuery({ pageSize: 10000 });
+  const { data: suppliersData = { items: [] } } = useSuppliersQuery({ pageSize: 10000 });
   const suppliers = useMemo(() => {
     const items = suppliersData.items || [];
     return [...items].sort((a, b) => 
@@ -64,6 +64,8 @@ export const ReceptionWorkspace = ({
     if (!selectedMaterialId) return null;
     return materials.find(m => m.id === selectedMaterialId || m.uuid === selectedMaterialId) || null;
   }, [materials, selectedMaterialId]);
+  const selectedMaterialUnitId = Number(selectedMaterial?.base_unit_id ?? selectedMaterial?.base_unit?.id);
+  const hasSelectedMaterialUnit = Number.isSafeInteger(selectedMaterialUnitId) && selectedMaterialUnitId > 0;
 
   // Generate QR Preview
   const qrPreview = useMemo(() => {
@@ -168,10 +170,12 @@ export const ReceptionWorkspace = ({
 
   const handleSave = () => {
     if (!selectedMaterialId) return;
+    if (!hasSelectedMaterialUnit) return;
     onDispatch('SUBMIT');
     onCommand(new SubmitReceptionCommand({
       qrCode: data?.qrCode,
       materialId: selectedMaterialId,
+      unitId: selectedMaterialUnitId,
       quantity: Number(quantity),
       presentationQuantity: Number(presentationQuantity),
       presentationUnit: selectedMaterial?.base_unit?.code || selectedMaterial?.base_unit?.name || 'KG',
@@ -202,15 +206,7 @@ export const ReceptionWorkspace = ({
     }
   };
 
-  const handleTotalCostChange = (val) => {
-    setTotalCost(val);
-    const q = Number(quantity);
-    if (q > 0 && val !== '') {
-      setUnitCost((Number(val) / q).toFixed(4));
-    }
-  };
-
-  const isFormValid = selectedMaterialId && quantity !== '' && Number(presentationQuantity) > 0 && folio.trim() !== '' && rack !== '' && unitCost !== '' && Number(unitCost) >= 0 && totalCost !== '' && Number(totalCost) >= 0;
+  const isFormValid = selectedMaterialId && hasSelectedMaterialUnit && quantity !== '' && Number(presentationQuantity) > 0 && folio.trim() !== '' && rack !== '' && unitCost !== '' && Number(unitCost) >= 0 && totalCost !== '' && Number(totalCost) >= 0;
 
   // Pantalla de Captura de Datos (FORM_READY / SUBMITTING)
   return (
@@ -234,6 +230,17 @@ export const ReceptionWorkspace = ({
           <span className="text-sm font-mono font-medium text-foreground">{data?.qrCode || 'UNKNOWN'}</span>
         </div>
       </header>
+
+      {errorMessage && (
+        <div role="alert" aria-live="assertive" className="mx-4 mt-4 flex items-start gap-3 rounded-lg border border-destructive bg-destructive/10 p-4 text-destructive">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-semibold">No se pudo confirmar la recepción.</p>
+            <p>{errorMessage}</p>
+            <p>Consulta las existencias antes de reintentar. Si el material no aparece, vuelve a guardar; la captura se conservó.</p>
+          </div>
+        </div>
+      )}
 
       {/* Contenido (Scrollable) */}
       <main className="flex-1 p-4 md:p-6 lg:max-w-4xl lg:mx-auto lg:w-full">
@@ -263,6 +270,11 @@ export const ReceptionWorkspace = ({
 
         {selectedMaterial && (
           <div className="space-y-6">
+            {!hasSelectedMaterialUnit && (
+              <p role="alert" className="rounded-lg border border-destructive bg-destructive/10 p-3 text-sm font-semibold text-destructive">
+                Este material no tiene una unidad base válida. Corrige el catálogo antes de recibirlo.
+              </p>
+            )}
             
             {/* Vista Previa del Código Generado */}
             <div className="bg-primary/10 border border-primary/30 rounded-xl p-4 flex flex-col items-center justify-center text-center">

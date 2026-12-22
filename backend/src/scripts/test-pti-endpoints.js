@@ -1,5 +1,7 @@
 require('dotenv').config();
-const API_BASE = 'http://localhost:4000/api';
+const API_BASE = 'http://127.0.0.1:4001/api';
+const { sequelize } = require('../config/database');
+const { assertDisposableApiTarget } = require('./testWriteGuard');
 
 async function req(method, endpoint, body = null, token = null) {
   const headers = { 'Content-Type': 'application/json' };
@@ -22,6 +24,7 @@ async function req(method, endpoint, body = null, token = null) {
 }
 
 async function run() {
+  await assertDisposableApiTarget(API_BASE, sequelize);
   console.log('--- Probando Autenticación ---');
   const loginRes = await req('POST', '/auth/login', {
     identifier: 'nexus',

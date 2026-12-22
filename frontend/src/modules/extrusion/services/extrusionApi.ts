@@ -137,8 +137,24 @@ export const extrusionApi = {
     return response.data.data;
   },
 
-  updatePtiRackPrice: async (rackId: number, payload: { unit_price?: number; unit_weight_kg?: number | null }): Promise<PtiRack> => {
+  updatePtiRackPrice: async (rackId: number, payload: { unit_price?: number }): Promise<PtiRack> => {
     const response = await axiosClient.put(`/extrusion/racks/${rackId}/price`, payload);
+    return response.data.data;
+  },
+
+  weighPtiRack: async (rackId: number, payload: { gross_weight_kg: number; rack_tare_weight_kg: number }): Promise<{
+    rack_id: number;
+    rack_code: string;
+    quantity_spools: number;
+    gross_weight_kg: number;
+    rack_tare_weight_kg: number;
+    material_net_weight_kg: number;
+    weight_source: 'BASCULA';
+    standard_net_weight_kg: number | null;
+    measured_variance_kg: number | null;
+    weighed_at: string;
+  }> => {
+    const response = await axiosClient.patch(`/extrusion/racks/${rackId}/weigh`, payload);
     return response.data.data;
   },
 

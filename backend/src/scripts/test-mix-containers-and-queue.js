@@ -1,7 +1,9 @@
 const { sequelize, Formula, FormulaIngredient, Material, WipInventory, QrCode, ExtruderQueue } = require('../database/models');
 const extrusionService = require('../modules/extrusion/extrusion.service');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 
 async function testMixContainersAndQueue() {
+  await assertDisposableWriteTarget(sequelize);
   try {
     console.log('--- TEST: MIX FORMULA CON CONTENEDORES Y ENCOLADO EN EXTRUSORA ---');
 
