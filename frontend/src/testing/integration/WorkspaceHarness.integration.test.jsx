@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
-import React from 'react';
+
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -9,6 +9,8 @@ import { MES_EVENTS } from '../../core/platform/EventBus/DomainEvents';
 import { CapabilityRegistry } from '../../core/platform/CapabilityRegistry/CapabilityRegistry';
 import { registerReceptionCapability } from '../../modules/reception/index';
 import { ReceptionProvider } from '../../modules/reception/ReceptionProvider';
+
+const mockAuth = vi.hoisted(() => ({ roleCode: 'ADMIN_ALM' }));
 
 vi.mock('../../design-system/components/scanner-overlay/CameraScanner', async () => {
   const ReactModule = await import('react');
@@ -45,7 +47,7 @@ vi.mock('../../core/api/apiClient', () => ({
 }));
 
 vi.mock('../../store/authStore', () => ({
-  useAuthStore: () => ({ user: { role: { code: 'ADMIN_ALM' } } }),
+  useAuthStore: () => ({ user: { role: { code: mockAuth.roleCode } } }),
 }));
 
 vi.mock('../../api/axiosClient', () => ({
@@ -59,6 +61,7 @@ vi.mock('../../api/axiosClient', () => ({
 
 describe('Reception Workspace QR resolution', () => {
   beforeEach(() => {
+    mockAuth.roleCode = 'ADMIN_ALM';
     EventBus.listeners.clear();
     CapabilityRegistry.capabilities.clear();
     registerReceptionCapability();
@@ -84,5 +87,23 @@ describe('Reception Workspace QR resolution', () => {
     expect(screen.getByText('QR-REC-001')).toBeDefined();
     
     // El flujo finalizó
+  });
+
+  it('mantiene el orden de Hooks si el permiso de recepción cambia durante la sesión', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderPage = () => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter><ReceptionProvider /></MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    mockAuth.roleCode = 'OPERADOR_ALM';
+    const view = render(renderPage());
+    expect(screen.getByText('Acceso Restringido')).toBeDefined();
+
+    mockAuth.roleCode = 'ADMIN_ALM';
+    await act(async () => view.rerender(renderPage()));
+
+    expect(screen.getByText('Escaneo con Pistola USB / Teclado')).toBeDefined();
   });
 });

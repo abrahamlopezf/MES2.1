@@ -1,8 +1,9 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ReceptionWorkspace } from './ReceptionWorkspace';
 import { createWorkflow } from '../../core/runtime/WorkflowEngine/createWorkflow';
 import { ReceptionWorkflow as ReceptionFSM } from './ReceptionWorkflow';
+import { toReceptionApiPayload } from './commands';
 import { EventBus } from '../../core/platform/EventBus/EventBus';
 import { MES_EVENTS } from '../../core/platform/EventBus/DomainEvents';
 import { apiClient } from '../../core/api/apiClient';
@@ -25,27 +26,8 @@ export const ReceptionProvider = () => {
   
   const [workflowState, setWorkflowState] = useState(workflow.getState());
   const [receptionData, setReceptionData] = useState(null);
+  const [commandError, setCommandError] = useState(null);
 
-  // Guard de acceso por rol
-  if (!isAdminAlm) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
-        <div className="w-16 h-16 rounded-full bg-destructive/10 flex items-center justify-center mb-4 text-destructive">
-          <ShieldAlert className="w-8 h-8" />
-        </div>
-        <h2 className="text-xl font-bold text-foreground">Acceso Restringido</h2>
-        <p className="text-muted-foreground mt-2 max-w-md text-sm">
-          Los ingresos de material en almacén solo pueden ser realizados por el Administrador de Almacén (ADMIN_ALM).
-        </p>
-        <button
-          onClick={() => navigate('/warehouse/inventory')}
-          className="mt-6 px-4 py-2 bg-primary text-primary-foreground font-bold rounded-lg shadow hover:opacity-90 transition-opacity text-sm"
-        >
-          Ir al Inventario
-        </button>
-      </div>
-    );
-  }
 
   // 2. Suscribirse a cambios de estado de la FSM
   useEffect(() => {
@@ -57,6 +39,7 @@ export const ReceptionProvider = () => {
 
   // 3. Manejar despacho de transiciones locales (cancelar, restart)
   const handleDispatch = (action) => {
+    if (action === 'CANCEL' || action === 'RESTART') setCommandError(null);
     try {
       workflow.dispatch(action);
     } catch (err) {
@@ -65,8 +48,9 @@ export const ReceptionProvider = () => {
   };
 
   // 4. Manejar "Commands" (Negocio)
-  const handleCommand = async (command) => {
+  const handleCommand = useCallback(async (command) => {
     if (command.type === 'RESOLVE_QR_COMMAND') {
+      setCommandError(null);
       const { qrCode } = command.payload;
       const start = performance.now();
       try {
@@ -77,7 +61,9 @@ export const ReceptionProvider = () => {
             const tokenId = urlObj.searchParams.get('tokenId');
             if (tokenId) cleanQrCode = String(tokenId).trim();
           }
-        } catch(e) {}
+        } catch {
+          cleanQrCode = String(qrCode || '').trim();
+        }
 
         const response = await apiClient.get(`/qr/lookup/${encodeURIComponent(cleanQrCode)}`);
         const responseData = response.data || response;
@@ -111,28 +97,18 @@ export const ReceptionProvider = () => {
         workflow.dispatch('VALIDATE_OK');
       } catch (err) {
         console.error('Error resolviendo QR:', err);
+        setCommandError(err?.response?.status && err.response.status < 500
+          ? err.response.data?.message || 'No se pudo validar el código QR.'
+          : 'No se pudo verificar el código QR. Comprueba la conexión y vuelve a escanearlo.');
         workflow.dispatch('INVALID');
       }
     }
 
     if (command.type === 'SUBMIT_RECEPTION_COMMAND') {
-      const { qrCode, materialId, quantity, presentationQuantity, presentationUnit, rack, observations, folio, supplierId, unitCost, totalCost } = command.payload;
+      setCommandError(null);
       const start = performance.now();
       try {
-        const response = await apiClient.post('/reception', {
-          qr_code_value: qrCode,
-          material_id: materialId,
-          location_id: rack,
-          unit_id: 1, // TODO: Debería venir del unit_id base del material, pero por ahora se asume 1 (Ej. KG)
-          quantity: Number(quantity),
-          presentation_quantity: Number(presentationQuantity),
-          presentation_unit: presentationUnit,
-          supplier_id: supplierId ? (String(supplierId).startsWith('NEW:') ? supplierId : Number(supplierId)) : null,
-          notes: observations,
-          folio: folio,
-          unit_cost: unitCost,
-          total_cost: totalCost
-        });
+        const response = await apiClient.post('/reception', toReceptionApiPayload(command.payload));
 
         const resData = response.data || response;
         const createdCatalogs = resData.data?.created_catalogs || resData.created_catalogs || [];
@@ -151,14 +127,19 @@ export const ReceptionProvider = () => {
         workflow.dispatch('DONE');
       } catch (err) {
         console.error('Error guardando recepción:', err);
+        setCommandError(err?.response?.status && err.response.status < 500
+          ? err.response.data?.message || 'El servidor rechazó la recepción.'
+          : 'No se recibió confirmación del servidor.');
         workflow.dispatch('FAIL');
       }
     }
-  };
+  }, [navigate, workflow]);
 
   // 4.5. Check for QR in URL (e.g. from Global Scanner)
   const [searchParams] = window.location.search ? [new URLSearchParams(window.location.search)] : [new URLSearchParams()];
   useEffect(() => {
+    if (!isAdminAlm) return;
+
     const qrFromUrl = searchParams.get('qr');
     if (qrFromUrl && workflow.getState() === 'INITIAL') {
       // Clean up the URL so returning to INITIAL state (e.g., via Cancel) doesn't re-trigger it
@@ -169,10 +150,12 @@ export const ReceptionProvider = () => {
         handleCommand({ type: 'RESOLVE_QR_COMMAND', payload: { qrCode: qrFromUrl } });
       }, 100);
     }
-  }, [searchParams, workflow]);
+  }, [searchParams, workflow, isAdminAlm, handleCommand]);
 
   // 5. Simular lectura de Scanner de hardware
   useEffect(() => {
+    if (!isAdminAlm) return;
+
     // Si estuviéramos en producción, aquí escucharíamos `ScannerAdapter.onScan`
     const onScannerData = ({ code }) => {
       if (!code) return;
@@ -183,7 +166,28 @@ export const ReceptionProvider = () => {
     };
     const unsubscribe = EventBus.subscribe(MES_EVENTS.QR_SCANNED, onScannerData);
     return unsubscribe;
-  }, [workflow]);
+  }, [workflow, isAdminAlm, handleCommand]);
+
+  // Guard de acceso por rol, después de declarar todos los Hooks.
+  if (!isAdminAlm) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
+        <div className="w-16 h-16 rounded-full bg-destructive/10 flex items-center justify-center mb-4 text-destructive">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h2 className="text-xl font-bold text-foreground">Acceso Restringido</h2>
+        <p className="text-muted-foreground mt-2 max-w-md text-sm">
+          Los ingresos de material en almacén solo pueden ser realizados por el Administrador de Almacén (ADMIN_ALM).
+        </p>
+        <button
+          onClick={() => navigate('/warehouse/inventory')}
+          className="mt-6 px-4 py-2 bg-primary text-primary-foreground font-bold rounded-lg shadow hover:opacity-90 transition-opacity text-sm"
+        >
+          Ir al Inventario
+        </button>
+      </div>
+    );
+  }
 
   // Renderizar la Vista Pura pasando los Callbacks y el Estado
   return (
@@ -192,6 +196,7 @@ export const ReceptionProvider = () => {
       onDispatch={handleDispatch}
       onCommand={handleCommand}
       data={receptionData}
+      errorMessage={commandError}
       onExit={() => navigate(-1)}
     />
   );

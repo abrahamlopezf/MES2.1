@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const QRCode = require('qrcode');
 const PNG = require('pngjs').PNG;
 const ZXing = require('../node_modules/html5-qrcode/third_party/zxing-js.umd.js');
@@ -22,6 +23,18 @@ const makeCalibrationCodes = (count) => Array.from({ length: count }, (_, index)
   const id = `TEST-ONLY-DK2205-${String(index + 1).padStart(3, '0')}`;
   return { qr_code: id, encodedPayload: encryptQrData(id) };
 });
+
+const encryptDeterministicTestQr = (identity) => {
+  const originalRandomBytes = crypto.randomBytes;
+  crypto.randomBytes = (size, ...args) => size === 12
+    ? Buffer.alloc(12, 0)
+    : originalRandomBytes.call(crypto, size, ...args);
+  try {
+    return encryptQrData(identity);
+  } finally {
+    crypto.randomBytes = originalRandomBytes;
+  }
+};
 
 const countPdfPages = (buffer) => (buffer.toString('latin1').match(/\/Type\s*\/Page\b/g) || []).length;
 const decodePngQr = (pngBuffer) => {
@@ -92,7 +105,8 @@ test('vector QR generation uses level Q and a standards-compliant quiet zone', a
 
 test('QR payload decodes with the frontend ZXing engine and decrypts to the original identity', async () => {
   const identity = 'TEST-ONLY-DK2205-SCANNER-001';
-  const payload = encryptQrData(identity);
+  // Stable test-only IV keeps QR mask selection reproducible; production QR encryption remains random.
+  const payload = encryptDeterministicTestQr(identity);
   const image = await QRCode.toBuffer(payload, { type: 'png', width: 600, margin: QR_QUIET_ZONE_MODULES, errorCorrectionLevel: 'Q' });
   assert.equal(decryptQrData(decodePngQr(image)), identity);
 });

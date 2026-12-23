@@ -1,0 +1,53 @@
+{
+  "format": "traceflow-industrial-hba-policy-attestation",
+  "version": 1,
+  "source": "owner-provided read-only administrator verification of pg_hba_file_rules",
+  "verifiedOn": "2026-12-14",
+  "attestedByOwner": true,
+  "target": {
+    "host": "127.0.0.1",
+    "port": 5432
+  },
+  "observed": {
+    "ruleCount": 12,
+    "errorCount": 0
+  },
+  "effectivePolicy": "ONLY_TWO_AUTHORIZED_QA_DATABASES_ALLOWED",
+  "authorizedTargets": [
+    {
+      "database": "sistema_enterprise_test_disposable",
+      "ruleNumbers": [114, 116, 118]
+    },
+    {
+      "database": "sistema_enterprise_qa_industrial_disposable",
+      "ruleNumbers": [120],
+      "type": "host",
+      "address": "127.0.0.1/32",
+      "authMethod": "scram-sha-256"
+    }
+  ],
+  "rejectRules": [
+    {
+      "ruleNumber": 122,
+      "type": "local",
+      "database": "all",
+      "roles": [
+        "traceflow_test_disposable_app",
+        "traceflow_test_disposable_migrator"
+      ],
+      "authMethod": "reject"
+    },
+    {
+      "ruleNumber": 124,
+      "type": "host",
+      "database": "all",
+      "roles": [
+        "traceflow_test_disposable_app",
+        "traceflow_test_disposable_migrator"
+      ],
+      "address": "all",
+      "authMethod": "reject"
+    }
+  ],
+  "generalRulesStartAt": 128
+}

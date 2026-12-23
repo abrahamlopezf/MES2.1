@@ -109,12 +109,14 @@ class LaminadoController {
 
   async transformRoll(req, res, next) {
     try {
-      const { roll_id, specification_id, meters_out, weight_out_kg, scrap_meters, scrap_weight_kg, scrap_reason, virgin_qr_code, notes } = req.body;
+      const { roll_id, specification_id, meters_out, weight_out_kg, outputs, scrap_meters, scrap_weight_kg, scrap_reason, virgin_qr_code, notes } = req.body;
       const data = await laminadoService.transformRoll({
         roll_id,
         specification_id,
         meters_out,
         weight_out_kg,
+        outputs,
+        idempotency_key: req.get('Idempotency-Key'),
         scrap_meters,
         scrap_weight_kg,
         scrap_reason,

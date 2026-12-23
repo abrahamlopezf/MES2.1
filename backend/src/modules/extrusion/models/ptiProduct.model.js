@@ -42,6 +42,30 @@ module.exports = (sequelize, DataTypes) => {
         defaultValue: null,
         comment: 'Peso unitario estándar por bobina/carrete en kg para cálculo de báscula',
       },
+      empty_spool_weight_kg: {
+        type: DataTypes.DECIMAL(10, 3),
+        allowNull: true,
+        defaultValue: null,
+        comment: 'Peso promedio del carrete vacío en kg; no se presupone un valor.',
+      },
+      unit_weight_includes_spool_tare: {
+        type: DataTypes.BOOLEAN,
+        allowNull: true,
+        defaultValue: null,
+        comment: 'Indica si unit_weight_kg incluye el peso del carrete vacío.',
+      },
+      net_unit_weight_kg: {
+        type: DataTypes.VIRTUAL,
+        get() {
+          const average = Number(this.getDataValue('unit_weight_kg'));
+          const includesTare = this.getDataValue('unit_weight_includes_spool_tare');
+          const spoolTare = Number(this.getDataValue('empty_spool_weight_kg'));
+          if (!Number.isFinite(average) || average <= 0 || typeof includesTare !== 'boolean') return null;
+          if (includesTare && (!Number.isFinite(spoolTare) || spoolTare <= 0)) return null;
+          const net = includesTare ? average - spoolTare : average;
+          return Number.isFinite(net) && net > 0 ? Number(net.toFixed(3)) : null;
+        },
+      },
       unit_price: {
         type: DataTypes.DECIMAL(10, 2),
         allowNull: false,

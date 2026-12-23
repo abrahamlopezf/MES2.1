@@ -66,6 +66,8 @@ export const laminadoApi = {
   transformRoll: async (payload: {
     roll_id: number;
     specification_id: number;
+    outputs?: Array<{ virgin_qr_code: string; meters_out: number; weight_out_kg: number }>;
+    idempotency_key?: string;
     meters_out?: number;
     weight_out_kg?: number;
     scrap_meters?: number;
@@ -74,7 +76,10 @@ export const laminadoApi = {
     virgin_qr_code?: string;
     notes?: string;
   }) => {
-    const res = await axiosClient.post('/laminado/wip/transform-roll', payload);
+    const { idempotency_key, ...body } = payload;
+    const res = await axiosClient.post('/laminado/wip/transform-roll', body, {
+      headers: idempotency_key ? { 'Idempotency-Key': idempotency_key } : undefined,
+    });
     return res.data;
   },
 };

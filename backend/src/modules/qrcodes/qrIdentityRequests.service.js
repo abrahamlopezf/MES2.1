@@ -64,7 +64,7 @@ const listAvailableQrCodesForWarehouse = async (currentUser, requestedLimit = 50
   const offset = Math.max(Number(requestedOffset) || 0, 0);
   const { rows, count } = await QrCode.findAndCountAll({
     where: { status: QR_STATUS.UNASSIGNED, is_active: true },
-    attributes: ['id', 'qr_code', 'batch_id', 'status', 'assigned_area_id'],
+    attributes: ['id', 'qr_code', 'batch_id', 'status', 'is_active', 'assigned_area_id', 'purpose'],
     include: [{ model: QrBatch, as: 'batch', attributes: ['assigned_area_id'] }],
     order: [['id', 'ASC']],
     limit,

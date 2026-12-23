@@ -8,6 +8,7 @@ import {
   useViajeroRollsQuery,
   useTejidoOperatorsQuery,
   useLoadCreelMutation,
+  useLoadFloorWipMutation,
   usePtiTransferModeQuery,
   useTelaresPtiRacksQuery,
   useTelaresWipSummaryQuery,
@@ -111,6 +112,12 @@ type OperatorSegmentInput = {
   weight_end_kg: string;
 };
 
+type CreelRackTransferInput = {
+  rack_id: number;
+  scanned_qr: string;
+  spools_to_load: number;
+};
+
 export const TelaresTerminalPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -128,6 +135,7 @@ export const TelaresTerminalPage: React.FC = () => {
   const finishRollMutation = useFinishRollMutation();
   const finishRunMutation = useFinishRunMutation();
   const loadCreelMutation = useLoadCreelMutation();
+  const loadFloorWipMutation = useLoadFloorWipMutation();
   const { data: transferModeData, isError: isTransferModeError } = usePtiTransferModeQuery();
   const transferModeReady = Boolean(transferModeData) && !isTransferModeError;
   const transferMode = transferModeData?.transfer_mode || 'RACK_PARTIAL';
@@ -170,9 +178,8 @@ export const TelaresTerminalPage: React.FC = () => {
   // Modal para Cargar Fileta Creel (1,800 bobinas WIP)
   const [isCreelModalOpen, setIsCreelModalOpen] = useState(false);
   const [isCreelConfirmationOpen, setIsCreelConfirmationOpen] = useState(false);
-  const [creelSpoolsToLoad, setCreelSpoolsToLoad] = useState<number>(0);
-  const [creelRackId, setCreelRackId] = useState<number | ''>('');
-  const [creelScannedQr, setCreelScannedQr] = useState('');
+  const [creelTransfers, setCreelTransfers] = useState<CreelRackTransferInput[]>([]);
+  const [floorWipQuantities, setFloorWipQuantities] = useState<Record<number, number>>({});
   const [creelTargetLoomId, setCreelTargetLoomId] = useState<number | ''>('');
 
   // Modal de Etiqueta QR Viajero
@@ -224,12 +231,6 @@ export const TelaresTerminalPage: React.FC = () => {
   );
   const creelTargetCapacity = Number(creelTargetLoom?.creel_capacity_spools || 1800);
   const creelTargetCurrent = Number(creelTargetLoom?.current_spools_count || 0);
-  const selectedTransferRack = ptiRacks.find((rack: any) => rack.id === Number(creelRackId));
-  const transferRackQuantity = Number(selectedTransferRack?.current_quantity || 0);
-  const transferCapacityAvailable = Math.max(0, creelTargetCapacity - creelTargetCurrent);
-  const transferWeightKg = selectedTransferRack && Number(selectedTransferRack.unit_weight_kg || selectedTransferRack.currentPtiProduct?.unit_weight_kg || 0) > 0
-    ? Number((Number(creelSpoolsToLoad || 0) * Number(selectedTransferRack.unit_weight_kg || selectedTransferRack.currentPtiProduct?.unit_weight_kg)).toFixed(2))
-    : null;
 
   // Corrida activa en el telar
   const activeRun = useMemo(() => {
@@ -339,9 +340,25 @@ export const TelaresTerminalPage: React.FC = () => {
     });
   }, [ptiRacks, creelTargetLoom, creelTransferBom, transferMode, transferModeReady]);
 
-  const selectedRackCompatible = Boolean(
-    selectedTransferRack && creelCompatibleRacks.some((rack: any) => rack.id === selectedTransferRack.id),
-  );
+  const selectedTransferRacks = creelTransfers.map((transfer) => ({
+    transfer,
+    rack: ptiRacks.find((rack: any) => Number(rack.id) === transfer.rack_id),
+  }));
+  const selectedRacksCompatible = selectedTransferRacks.length > 0
+    && selectedTransferRacks.every(({ rack }) => rack && creelCompatibleRacks.some((item: any) => Number(item.id) === Number(rack.id)));
+  const selectedTransferQuantitiesValid = selectedTransferRacks.length > 0
+    && selectedTransferRacks.every(({ transfer, rack }) => {
+      const requested = Number(transfer.spools_to_load);
+      const available = Number(rack?.current_quantity || 0);
+      return Number.isInteger(requested)
+        && requested > 0
+        && requested <= available
+        && (transferMode !== 'CART_FULL' || requested === available);
+    });
+  const selectedTransfersReady = selectedTransferRacks.length > 0
+    && selectedTransferRacks.every(({ rack }) => rack
+      && rack.weighing_matches_balance
+      && Number(rack.currentPtiProduct?.net_unit_weight_kg) > 0);
 
   useEffect(() => {
     if (!scannedRackQr || !ptiRacks.length || !looms.length || !transferModeReady) return;
@@ -353,9 +370,7 @@ export const TelaresTerminalPage: React.FC = () => {
     } else if (String(rack.container_type || 'RACK').trim().toUpperCase() !== expectedContainer) {
       toast.error(`El modo activo requiere escanear el QR de un ${expectedContainer === 'CARRITO' ? 'carrito' : 'rack'}.`);
     } else {
-      setCreelRackId(rack.id);
-      setCreelScannedQr(String(rack.qr_code));
-      setCreelSpoolsToLoad(Number(rack.current_quantity));
+      setCreelTransfers([{ rack_id: Number(rack.id), scanned_qr: String(rack.qr_code), spools_to_load: Number(rack.current_quantity) }]);
       setCreelTargetLoomId('');
       setIsCreelConfirmationOpen(false);
       setIsCreelModalOpen(true);
@@ -506,20 +521,20 @@ export const TelaresTerminalPage: React.FC = () => {
       toast.error('Selecciona el telar que recibirá la custodia del PTI.');
       return;
     }
-    if (!creelRackId || !creelScannedQr) {
+    if (!creelTransfers.length) {
       toast.error('Escanea el QR original del rack o carrito de origen.');
       return;
     }
-    if (!selectedRackCompatible) {
-      toast.error('El Rack seleccionado no está autorizado para el telar destino. Verifica el área y el PTI.');
+    if (!selectedRacksCompatible) {
+      toast.error('Uno o más racks no están autorizados para el telar destino. Verifica su área, ruta y PTI.');
       return;
     }
-    if (!Number.isInteger(Number(creelSpoolsToLoad))) {
+    if (!selectedTransferQuantitiesValid) {
       toast.error('La transferencia debe expresarse en bobinas completas.');
       return;
     }
-    if (transferMode === 'CART_FULL' && Number(creelSpoolsToLoad) !== transferRackQuantity) {
-      toast.error('El modo Carrito completo requiere transferir todo el saldo disponible.');
+    if (!selectedTransfersReady) {
+      toast.error('Cada rack necesita peso promedio neto configurado y un pesaje vigente para su saldo actual.');
       return;
     }
     if (!isCreelConfirmationOpen) {
@@ -530,17 +545,13 @@ export const TelaresTerminalPage: React.FC = () => {
     try {
       const res = await loadCreelMutation.mutateAsync({
         loom_id: creelTargetLoom.id,
-        rack_id: Number(creelRackId),
-        spools_to_load: Number(creelSpoolsToLoad),
-        scanned_qr: creelScannedQr,
+        rack_transfers: creelTransfers,
         bom_id: creelTransferBom ? Number(creelTransferBom.id) : undefined,
       });
       toast.success(res.message || 'Bobinas cargadas a la fileta');
       setIsCreelModalOpen(false);
       setIsCreelConfirmationOpen(false);
-      setCreelRackId('');
-      setCreelScannedQr('');
-      setCreelSpoolsToLoad(0);
+      setCreelTransfers([]);
       setCreelTargetLoomId('');
       refetchLooms();
     } catch (err: any) {
@@ -551,10 +562,36 @@ export const TelaresTerminalPage: React.FC = () => {
   const closeCreelTransfer = () => {
     setIsCreelModalOpen(false);
     setIsCreelConfirmationOpen(false);
-    setCreelRackId('');
-    setCreelScannedQr('');
-    setCreelSpoolsToLoad(0);
+    setCreelTransfers([]);
+    setFloorWipQuantities({});
     setCreelTargetLoomId('');
+  };
+
+  const handleLoadFloorWip = async (wipItemId: number) => {
+    const item = wipSummary?.floor_wip?.find((row: any) => Number(row.id) === wipItemId);
+    const quantity = Number(floorWipQuantities[wipItemId] || 0);
+    if (!creelTargetLoom || !item) {
+      toast.error('Selecciona el telar y el material de piso que vas a mover.');
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > Number(item.quantity_remaining_spools)) {
+      toast.error('Indica una cantidad de carretes completos disponible en el WIP de piso.');
+      return;
+    }
+    try {
+      const result = await loadFloorWipMutation.mutateAsync({
+        loom_id: creelTargetLoom.id,
+        wip_item_id: wipItemId,
+        spools_to_load: quantity,
+        bom_id: creelTransferBom ? Number(creelTransferBom.id) : undefined,
+      });
+      toast.success(result.message || 'Material trasladado del piso a la fileta.');
+      setFloorWipQuantities((current) => ({ ...current, [wipItemId]: 0 }));
+      refetchLooms();
+      refetchWipSummary();
+    } catch (err: any) {
+      toast.error(err.friendlyMessage || err.message || 'No se pudo trasladar el material a la fileta.');
+    }
   };
 
   // Manejador: Iniciar Corrida
@@ -1581,7 +1618,7 @@ export const TelaresTerminalPage: React.FC = () => {
               {creelTargetLoom && <>
                 <p>Capacidad: <strong className="text-amber-400">{creelTargetCapacity} bobinas</strong></p>
                 <p>Ocupación: <strong className="text-emerald-400">{creelTargetCurrent} bobinas</strong></p>
-                <p className="sm:col-span-2">Espacio libre: <strong className="text-white">{Math.max(0, creelTargetCapacity - creelTargetCurrent)} bobinas</strong></p>
+                <p className="sm:col-span-2 text-slate-300">El sistema enviará el excedente a WIP de piso cuando la fileta esté llena.</p>
               </>}
             </div>
 
@@ -1655,11 +1692,17 @@ export const TelaresTerminalPage: React.FC = () => {
                         : 'El PTI o la ruta del contenedor no son compatibles con el telar seleccionado.');
                       return;
                     }
-                    setCreelRackId(found.id);
-                    setCreelScannedQr(String(found.qr_code));
-                    setCreelSpoolsToLoad(Number(found.current_quantity));
+                    if (creelTransfers.some((transfer) => transfer.rack_id === Number(found.id))) {
+                      toast.error(`El rack ${found.rack_code} ya está agregado a esta transferencia.`);
+                      return;
+                    }
+                    setCreelTransfers((current) => [...current, {
+                      rack_id: Number(found.id),
+                      scanned_qr: String(found.qr_code),
+                      spools_to_load: Number(found.current_quantity),
+                    }]);
                     setIsCreelConfirmationOpen(false);
-                    toast.success(`${expectedContainer === 'CARRITO' ? 'Carrito' : 'Rack'} ${found.rack_code} leído. Cantidad disponible precargada.`);
+                    toast.success(`${expectedContainer === 'CARRITO' ? 'Carrito' : 'Rack'} ${found.rack_code} agregado. Revisa la cantidad antes de confirmar.`);
                   }}
                 />
                 {creelTargetLoom && creelTransferBom && creelCompatibleRacks.length === 0 && (
@@ -1667,64 +1710,108 @@ export const TelaresTerminalPage: React.FC = () => {
                     No hay racks disponibles que coincidan con esta ficha y este telar. Revisa que Extrusión haya registrado los PTI indicados y que el turno productor ya esté cerrado.
                   </p>
                 )}
-                {selectedTransferRack && creelScannedQr && (
-                  <div className="space-y-1 rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3 text-sm" aria-live="polite">
-                    <p className="font-bold text-emerald-200">QR leído · {selectedTransferRack.rack_code}</p>
-                    <p className="break-all font-mono text-xs text-slate-300">{creelScannedQr}</p>
-                    <p className="text-slate-100">{selectedTransferRack.currentPtiProduct?.code || 'PTI'} · {selectedTransferRack.currentPtiProduct?.name || 'Producto sin nombre'}{selectedTransferRack.currentPtiProduct?.color ? ` · ${selectedTransferRack.currentPtiProduct.color}` : ''}</p>
-                    <p className="font-semibold text-emerald-300">Disponible en origen: {transferRackQuantity.toLocaleString('es-MX')} bobinas</p>
-                  </div>
-                )}
+                {selectedTransferRacks.map(({ transfer, rack }: any) => rack && (
+                  <section key={transfer.rack_id} className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3 text-sm" aria-label={`Transferencia desde ${rack.rack_code}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <p className="font-bold text-emerald-200">QR leído · {rack.rack_code}</p>
+                        <p className="break-all font-mono text-xs text-slate-300">{transfer.scanned_qr}</p>
+                        <p className="text-slate-100">{rack.currentPtiProduct?.code || 'PTI'} · {rack.currentPtiProduct?.name || 'Producto sin nombre'}{rack.currentPtiProduct?.color ? ` · ${rack.currentPtiProduct.color}` : ''}</p>
+                        <p className="font-semibold text-emerald-300">Disponible en origen: {Number(rack.current_quantity).toLocaleString('es-MX')} carretes</p>
+                      </div>
+                      {!isCreelConfirmationOpen && (
+                        <Button type="button" variant="outline" aria-label={`Quitar ${rack.rack_code}`} onClick={() => {
+                          setCreelTransfers((current) => current.filter((row) => row.rack_id !== transfer.rack_id));
+                          setIsCreelConfirmationOpen(false);
+                        }} className="min-h-11 shrink-0 border-slate-600 text-slate-100">
+                          <Trash2 aria-hidden="true" className="h-4 w-4" />
+                          Quitar
+                        </Button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1 text-xs font-bold uppercase text-slate-300">
+                        {transferMode === 'CART_FULL' ? 'Carretes del carrito (completo)' : 'Carretes a retirar'}
+                        <Input
+                          type="number"
+                          min={1}
+                          max={Number(rack.current_quantity)}
+                          step="1"
+                          value={transfer.spools_to_load || ''}
+                          readOnly={transferMode === 'CART_FULL' || isCreelConfirmationOpen}
+                          onChange={(event) => {
+                            const quantity = Number(event.target.value) || 0;
+                            setCreelTransfers((current) => current.map((row) => row.rack_id === transfer.rack_id ? { ...row, spools_to_load: quantity } : row));
+                            setIsCreelConfirmationOpen(false);
+                          }}
+                          className="h-12 bg-slate-950 text-lg font-bold text-emerald-300"
+                        />
+                      </label>
+                      <div className="rounded-lg border border-slate-700 bg-slate-950 p-3" aria-live="polite">
+                        <p className="font-semibold text-slate-100">Pesaje: {rack.weighing_matches_balance ? 'vigente para el saldo actual' : 'pendiente o requiere actualizarse'}</p>
+                        {rack.weighing_matches_balance && <p className="mt-1 text-slate-300">Neto medido: {Number(rack.weighed_material_net_weight_kg).toLocaleString('es-MX')} kg · {Number(rack.weighed_quantity_spools).toLocaleString('es-MX')} carretes</p>}
+                        <p className="mt-1 text-slate-300">Peso estándar neto: {Number(rack.currentPtiProduct?.net_unit_weight_kg) > 0 ? `${rack.currentPtiProduct.net_unit_weight_kg} kg/carrete` : 'no configurado'}</p>
+                      </div>
+                    </div>
+                    {(!rack.weighing_matches_balance || !(Number(rack.currentPtiProduct?.net_unit_weight_kg) > 0)) && (
+                      <p role="alert" className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-3 text-amber-100">
+                        {!(Number(rack.currentPtiProduct?.net_unit_weight_kg) > 0)
+                          ? 'Este PTI no tiene peso promedio neto configurado; no se puede conciliar el consumo.'
+                          : 'Registra un nuevo pesaje del rack antes de transferirlo.'}
+                      </p>
+                    )}
+                  </section>
+                ))}
+                {creelTransfers.length === 0 && <p className="text-sm text-slate-300">Escanea uno o varios racks compatibles. El QR identifica cada origen y conserva su trazabilidad.</p>}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <label htmlFor="creel-spools-to-load" className="text-xs font-bold uppercase text-slate-300">
-                      {transferMode === 'CART_FULL' ? 'Bobinas del carrito (completo)' : 'Bobinas a tomar del rack'}
-                    </label>
-                    {selectedTransferRack && <span className="text-xs font-bold text-emerald-300">{transferRackQuantity.toLocaleString('es-MX')} disponibles</span>}
-                  </div>
-                  <Input
-                    id="creel-spools-to-load"
-                    type="number"
-                    min={1}
-                    max={Math.min(transferRackQuantity, transferCapacityAvailable)}
-                    step="1"
-                    readOnly={transferMode === 'CART_FULL' || isCreelConfirmationOpen}
-                    disabled={!selectedTransferRack}
-                    value={creelSpoolsToLoad || ''}
-                    placeholder={selectedTransferRack ? 'Cantidad de bobinas' : 'Escanea primero el QR'}
-                    onChange={(event) => { setCreelSpoolsToLoad(Number(event.target.value) || 0); setIsCreelConfirmationOpen(false); }}
-                    className={`h-12 bg-slate-950 border-slate-700 text-emerald-300 font-mono font-bold text-lg ${transferMode === 'CART_FULL' || isCreelConfirmationOpen ? 'cursor-not-allowed' : ''}`}
-                  />
-                  {transferMode === 'RACK_PARTIAL' && selectedTransferRack && <p className="text-xs text-slate-300">Indica piezas enteras, hasta {transferRackQuantity.toLocaleString('es-MX')} disponibles y {transferCapacityAvailable.toLocaleString('es-MX')} espacios libres en la fileta.</p>}
-                </div>
-                <div className="flex flex-col justify-center rounded-xl border border-slate-700 bg-slate-900 p-3">
-                  <span className="text-xs font-bold uppercase text-slate-300">Peso calculado</span>
-                  <strong className="mt-1 font-mono text-xl text-cyan-300">{transferWeightKg == null ? 'Pendiente de peso unitario' : `${transferWeightKg.toLocaleString('es-MX', { maximumFractionDigits: 2 })} kg`}</strong>
-                  <span className="mt-1 text-xs text-slate-300">Piezas transferidas × peso unitario registrado</span>
-                </div>
-              </div>
-
-              {creelTargetLoom && selectedTransferRack && !selectedRackCompatible && (
+              {creelTargetLoom && creelTransfers.length > 0 && !selectedRacksCompatible && (
                 <p role="alert" className="text-sm font-semibold text-rose-300">
-                  {creelTransferBom && !(creelTransferBom.items || []).some((item: any) => Number(item.pti_product_id) === Number(selectedTransferRack.current_pti_product_id || selectedTransferRack.currentPtiProduct?.id))
-                    ? `El PTI de este rack no está en la ficha ${creelTransferBom.code}. Usa uno de los PTI permitidos que aparecen arriba.`
-                    : 'Este contenedor no corresponde al destino del telar. Verifica subárea, ruta y PTI.'}
+                  Uno o más contenedores no corresponden a la ficha, subárea o ruta del telar. Retíralos y escanea únicamente orígenes compatibles.
                 </p>
+              )}
+
+              {(wipSummary?.floor_wip || []).length > 0 && (
+                <section className="space-y-3 rounded-xl border border-violet-500/30 bg-violet-950/20 p-3 sm:p-4" aria-labelledby="floor-wip-title">
+                  <div>
+                    <h3 id="floor-wip-title" className="font-bold text-violet-100">Material en WIP de piso</h3>
+                    <p className="mt-1 text-sm text-violet-100/80">Traslada carretes a la fileta cuando tenga espacio. Este movimiento interno no vuelve a descontar el rack de Extrusión.</p>
+                  </div>
+                  {(wipSummary?.floor_wip || []).map((item: any) => (
+                    <div key={item.id} className="grid grid-cols-1 items-end gap-3 rounded-lg border border-slate-700 bg-slate-900 p-3 sm:grid-cols-[1fr_10rem_auto]">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white">{item.code} · {item.name}{item.color ? ` · ${item.color}` : ''}</p>
+                        <p className="text-sm text-slate-300">Disponibles: {Number(item.quantity_remaining_spools).toLocaleString('es-MX')} carretes</p>
+                        <p className="break-all text-xs text-slate-400">Origen: {item.source_qr_code || 'QR de origen no disponible'} · pesaje {item.weight_source || 'no indicado'}</p>
+                      </div>
+                      <label className="space-y-1 text-xs font-bold uppercase text-slate-300">
+                        Carretes a mover
+                        <Input type="number" min={1} max={Number(item.quantity_remaining_spools)} step="1"
+                          value={floorWipQuantities[item.id] || ''}
+                          onChange={(event) => setFloorWipQuantities((current) => ({ ...current, [item.id]: Number(event.target.value) || 0 }))}
+                          disabled={isCreelConfirmationOpen} className="h-11 bg-slate-950" />
+                      </label>
+                      <Button type="button" className="min-h-11" disabled={!creelTargetLoom || isCreelConfirmationOpen || loadCreelMutation.isPending || loadFloorWipMutation.isPending || !Number.isInteger(floorWipQuantities[item.id]) || !(floorWipQuantities[item.id] > 0) || floorWipQuantities[item.id] > Number(item.quantity_remaining_spools)}
+                        onClick={() => void handleLoadFloorWip(Number(item.id))}>
+                        {loadFloorWipMutation.isPending ? 'Moviendo…' : 'Pasar a fileta'}
+                      </Button>
+                    </div>
+                  ))}
+                </section>
               )}
 
               {isCreelConfirmationOpen ? (
                 <div className="space-y-3 rounded-xl border-2 border-blue-400/50 bg-blue-950/40 p-4" role="alert" aria-live="assertive">
                   <div>
                     <h4 className="text-base font-black text-white">Confirma la transferencia</h4>
-                    <p className="mt-1 text-sm text-slate-200">Se moverá la custodia de {Number(creelSpoolsToLoad).toLocaleString('es-MX')} bobinas{transferWeightKg == null ? '' : ` (${transferWeightKg.toLocaleString('es-MX', { maximumFractionDigits: 2 })} kg)`} desde {selectedTransferRack?.rack_code} hacia {creelTargetLoom?.name}.</p>
-                    {transferMode === 'RACK_PARTIAL' && <p className="mt-1 text-xs text-slate-300">Saldo que permanecerá en el rack: {Math.max(0, transferRackQuantity - Number(creelSpoolsToLoad)).toLocaleString('es-MX')} bobinas.</p>}
+                    <p className="mt-1 text-sm text-slate-200">Se transferirá a {creelTargetLoom?.name} la custodia de los carretes indicados para cada rack. La fileta recibirá lo que permita su capacidad y el resto quedará en WIP de piso.</p>
+                    <ul className="mt-2 space-y-1 text-sm text-slate-100">
+                      {selectedTransferRacks.map(({ transfer, rack }: any) => <li key={transfer.rack_id}>{rack?.rack_code || 'Rack'}: {Number(transfer.spools_to_load).toLocaleString('es-MX')} carretes</li>)}
+                    </ul>
                   </div>
                   <div className="sticky bottom-[-1rem] -mx-4 -mb-4 flex flex-col-reverse gap-2 border-t border-slate-700 bg-slate-800 p-4 sm:bottom-[-1.5rem] sm:-mx-6 sm:-mb-6 sm:flex-row sm:justify-end sm:p-6">
                     <Button type="button" variant="outline" onClick={() => setIsCreelConfirmationOpen(false)} className="min-h-11 border-slate-600 text-slate-100">Volver y revisar</Button>
-                    <Button type="submit" disabled={!transferModeReady || loadCreelMutation.isPending} className="min-h-11 bg-emerald-600 px-4 font-bold text-white hover:bg-emerald-700">
+                    <Button type="submit" disabled={!transferModeReady || !selectedTransfersReady || loadCreelMutation.isPending || loadFloorWipMutation.isPending} className="min-h-11 bg-emerald-600 px-4 font-bold text-white hover:bg-emerald-700">
                       {loadCreelMutation.isPending ? 'Transfiriendo…' : 'Confirmar y transferir'}
                     </Button>
                   </div>
@@ -1734,7 +1821,7 @@ export const TelaresTerminalPage: React.FC = () => {
                   <Button type="button" variant="outline" onClick={closeCreelTransfer} className="min-h-12 border-slate-600 text-slate-100 sm:w-auto">Cancelar</Button>
                   <Button
                     type="submit"
-                    disabled={!transferModeReady || loadCreelMutation.isPending || !creelTargetLoom || !creelRackId || !creelScannedQr || !selectedRackCompatible || !Number.isInteger(Number(creelSpoolsToLoad)) || creelSpoolsToLoad <= 0 || creelSpoolsToLoad > transferRackQuantity || creelSpoolsToLoad > transferCapacityAvailable || transferWeightKg == null || (transferMode === 'CART_FULL' && creelSpoolsToLoad !== transferRackQuantity)}
+                    disabled={!transferModeReady || loadCreelMutation.isPending || loadFloorWipMutation.isPending || !creelTargetLoom || !selectedRacksCompatible || !selectedTransferQuantitiesValid || !selectedTransfersReady}
                     className="min-h-12 flex-1 bg-blue-600 font-bold text-white hover:bg-blue-700"
                   >
                     Revisar transferencia

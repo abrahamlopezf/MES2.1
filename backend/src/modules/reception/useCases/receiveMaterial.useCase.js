@@ -1,7 +1,9 @@
-const { sequelize, QrCode, Material, Location, MaterialUnit, Supplier } = require('../../../database/models');
+const { sequelize, QrCode, Material, MaterialUnit, Location, Supplier, InventoryMovement, QrAreaAssignment, TraceableItem, TraceabilityMovement } = require('../../../database/models');
 const qrDomainService = require('../../qrcodes/qrDomain.service');
 const inventoryDomainService = require('../../warehouse/inventoryDomain.service');
 const traceabilityDomainService = require('../../traceability/traceabilityDomain.service');
+const { TRACEABLE_ITEM_STATUS, TRACEABLE_ITEM_TYPE, TRACEABILITY_MOVEMENT_TYPE, QR_AREA_ASSIGNMENT_STATUS } = require('../../traceability/traceability.constants');
+const { assertMaterialReceivable, assertReceptionUnitMatchesMaterial } = require('../rules/receiveMaterial.rules');
 
 class ReceiveMaterialUseCase {
   /**
@@ -109,17 +111,28 @@ class ReceiveMaterialUseCase {
         throw new Error(`El QR ${qr_code_value} no existe en el sistema.`);
       }
 
+      const existingTraceableItem = await TraceableItem.findOne({
+        where: { qr_code_id: qrCode.id },
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (existingTraceableItem) {
+        throw Object.assign(new Error(`El QR ${qr_code_value} ya está vinculado a una unidad trazable.`), { statusCode: 409, code: 'QR_ALREADY_LINKED_TO_TRACEABLE_ITEM' });
+      }
+
       // Validar propósito (Puede ser general o específico de Recepción)
       if (qrCode.purpose !== 'RECEPTION' && qrCode.purpose !== 'general') {
         throw new Error(`El QR ${qr_code_value} tiene propósito ${qrCode.purpose} y no puede ser usado para recepción.`);
       }
 
       // Validar que el QR esté disponible (QrDomainService)
-      await qrDomainService.validateQrStatus(qr_code_value, ['GENERATED', 'UNASSIGNED', 'ASSIGNED'], t);
+      await qrDomainService.validateQrStatus(qr_code_value, ['GENERATED', 'UNASSIGNED', 'ASSIGNED', 'GENERADO', 'DISPONIBLE'], t);
 
       // Validar catálogos
       const material = await Material.findByPk(material_id, { transaction: t });
       if (!material) throw new Error(`El material con ID ${material_id} no existe.`);
+      assertMaterialReceivable(material);
+      assertReceptionUnitMatchesMaterial(material, unit_id);
 
       // Use the material's default location if one wasn't passed, or fall back to the first available Location
       let finalLocationId = location_id || material.default_location_id;
@@ -133,11 +146,20 @@ class ReceiveMaterialUseCase {
       
       if (!location) throw new Error(`No se pudo determinar una ubicación válida para la recepción.`);
 
-      const [unitRecord] = await MaterialUnit.findOrCreate({
-        where: { code: 'PZA' },
-        defaults: { name: 'Pieza', is_active: true },
-        transaction: t
-      });
+      const [unit, activeAssignment] = await Promise.all([
+        MaterialUnit.findByPk(unit_id, { transaction: t }),
+        QrAreaAssignment.findOne({
+          where: { qr_code_id: qrCode.id, status: QR_AREA_ASSIGNMENT_STATUS.ACTIVA },
+          order: [['assigned_at', 'DESC']],
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        }),
+      ]);
+      const traceabilityAreaId = activeAssignment?.area_id || location.area_id || null;
+      if (!traceabilityAreaId || (activeAssignment?.area_id && location.area_id && Number(activeAssignment.area_id) !== Number(location.area_id))) {
+        throw Object.assign(new Error('El área de custodia del QR debe coincidir con el área de la ubicación de recepción.'), { statusCode: 409, code: 'RECEPTION_QR_AREA_MISMATCH' });
+      }
+      if (!unit) throw Object.assign(new Error(`La unidad ${unit_id} no existe para registrar la genealogía del lote.`), { statusCode: 400, code: 'RECEPTION_UNIT_NOT_FOUND' });
 
       // Registrar Lote (Domain Service)
       const { lote, inventory } = await inventoryDomainService.receiveLote({
@@ -154,6 +176,55 @@ class ReceiveMaterialUseCase {
         unit_cost,
         total_cost
       }, t);
+
+      const traceableItem = await TraceableItem.create({
+        qr_code_id: qrCode.id,
+        item_type: TRACEABLE_ITEM_TYPE.RAW_MATERIAL_LOT,
+        material_id: material.id,
+        product_name: material.name,
+        origin_area_id: traceabilityAreaId,
+        current_area_id: traceabilityAreaId,
+        quantity_initial: Number(quantity),
+        quantity_current: Number(quantity),
+        unit: unit.code || unit.name,
+        status: TRACEABLE_ITEM_STATUS.DISPONIBLE,
+        reference_folio: folio,
+        supplier_reference: finalSupplierId == null ? null : String(finalSupplierId),
+        location: location.code || location.name || null,
+        metadata: { registered_from: 'WAREHOUSE_RECEIPT', lote_id: lote.id, inventory_id: inventory.id },
+        notes,
+        created_by: userId,
+        updated_by: userId,
+      }, { transaction: t });
+
+      await TraceabilityMovement.create({
+        traceable_item_id: traceableItem.id,
+        qr_code_id: qrCode.id,
+        movement_type: TRACEABILITY_MOVEMENT_TYPE.RECEPCION_MP,
+        from_area_id: null,
+        to_area_id: traceabilityAreaId,
+        quantity: Number(quantity),
+        unit: unit.code || unit.name,
+        balance_after: Number(quantity),
+        reference_folio: folio,
+        notes: notes || `Recepción de lote ${folio}.`,
+        metadata: { lote_id: lote.id, inventory_id: inventory.id, location_id: finalLocationId },
+        performed_by: userId,
+      }, { transaction: t });
+
+      await InventoryMovement.create({
+        inventory_id: inventory.id,
+        type: 'IN',
+        quantity_change: Number(quantity),
+        from_location_id: null,
+        to_location_id: null,
+        performed_by: userId,
+        notes,
+        unit_cost,
+        total_cost,
+        area_id: location.area_id || null,
+        source_reference: String(folio).slice(0, 120),
+      }, { transaction: t, returning: false });
 
       // 3. Activar el QR (QrDomainService)
       await qrDomainService.activateQr(qrCode, t);
@@ -181,6 +252,7 @@ class ReceiveMaterialUseCase {
         message: 'Material recibido correctamente en Lote',
         data: {
           lote_id: lote.id,
+          traceable_item_id: traceableItem.id,
           inventory_uuid: inventory.uuid,
           qr_code: qrCode.qr_code,
           material: material.description || material.name,

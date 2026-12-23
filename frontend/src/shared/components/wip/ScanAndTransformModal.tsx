@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Button, Input, Badge } from '@/design-system';
 import {
   QrCode,
@@ -9,7 +9,6 @@ import {
   Layers,
   ArrowRight,
   Loader2,
-  Sparkles,
   Printer,
   Copy,
   DollarSign,
@@ -19,6 +18,8 @@ import { toast } from 'sonner';
 import { QrScannerButton } from '@/shared/components/scan/QrScannerButton';
 import { useAuthStore } from '@/store/authStore';
 import { canViewCosts } from '@/utils/authHelpers';
+
+type OutputDraft = { virginQrCode: string; metersOut: string; weightOutKg: string };
 
 interface ScanAndTransformModalProps {
   isOpen: boolean;
@@ -30,6 +31,8 @@ interface ScanAndTransformModalProps {
     transformRoll: (payload: {
       roll_id: number;
       specification_id: number;
+      outputs?: Array<{ virgin_qr_code: string; meters_out: number; weight_out_kg: number }>;
+      idempotency_key?: string;
       meters_out?: number;
       weight_out_kg?: number;
       scrap_meters?: number;
@@ -62,13 +65,11 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
   const [selectedSpecId, setSelectedSpecId] = useState<number | null>(null);
 
   // Estados de producción editables
-  const [metersOut, setMetersOut] = useState<string>('');
-  const [weightOut, setWeightOut] = useState<string>('');
+  const [outputs, setOutputs] = useState<OutputDraft[]>([{ virginQrCode: '', metersOut: '', weightOutKg: '' }]);
   const [scrapMeters, setScrapMeters] = useState<string>('0');
   const [scrapWeight, setScrapWeight] = useState<string>('');
   const [scrapReason, setScrapReason] = useState('');
-  const [notes, setNotes] = useState<string>('');
-  const [outputVirginQr, setOutputVirginQr] = useState('');
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   // Estado final de éxito
   const [transformedData, setTransformedData] = useState<any>(null);
@@ -81,7 +82,8 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
       setScrapMeters('0');
       setScrapWeight('');
       setScrapReason('');
-      setOutputVirginQr('');
+      setOutputs([{ virginQrCode: '', metersOut: '', weightOutKg: '' }]);
+      idempotencyRef.current = null;
       if (initialQr) {
         handleVerify(initialQr);
       }
@@ -89,6 +91,8 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
       setQrInput('');
       setVerificationResult(null);
       setTransformedData(null);
+      setOutputs([{ virginQrCode: '', metersOut: '', weightOutKg: '' }]);
+      idempotencyRef.current = null;
     }
   }, [isOpen, initialQr]);
 
@@ -102,13 +106,13 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
     setVerifying(true);
     setVerificationResult(null);
     setTransformedData(null);
+    idempotencyRef.current = null;
 
     try {
       const res = await api.verifyScan({ qr_code: code });
       setVerificationResult(res);
       if (res.is_allowed && res.roll) {
-        setMetersOut(String(res.roll.meters || ''));
-        setWeightOut(String(res.roll.weight_kg || ''));
+        setOutputs([{ virginQrCode: '', metersOut: String(res.roll.meters || ''), weightOutKg: String(res.roll.weight_kg || '') }]);
         setScrapMeters('0');
         setScrapWeight('');
         if (res.compatible_specifications?.length > 0) {
@@ -127,34 +131,35 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
       toast.error('Selecciona una especificación válida');
       return;
     }
-    if (area === 'LAMINADO' && !outputVirginQr.trim()) {
-      toast.error('Escanea un QR virgen del lote de Laminado para registrar la salida.');
+    if (outputs.length > maxOutputs || outputs.some((output) => !output.virginQrCode.trim() || !output.metersOut.trim() || !output.weightOutKg.trim())) {
+      toast.error('Cada rollo resultante requiere una etiqueta QR virgen, metros y peso medidos.');
       return;
     }
-    const sourceMeters = Number(verificationResult.roll.meters || 0);
-    const goodMeters = Number(metersOut);
-    const discardedMeters = Number(scrapMeters || 0);
-    if (!(goodMeters > 0) || discardedMeters < 0 || Math.abs(goodMeters + discardedMeters - sourceMeters) > 0.02) {
-      toast.error('Los metros buenos y los metros de merma deben sumar los metros completos del rollo.');
-      return;
-    }
+
+    const request = {
+      roll_id: verificationResult.roll.id,
+      specification_id: selectedSpecId,
+      outputs: outputs.map((output) => ({
+        virgin_qr_code: output.virginQrCode.trim().toUpperCase(),
+        meters_out: Number(output.metersOut),
+        weight_out_kg: Number(output.weightOutKg),
+      })),
+      scrap_meters: Number(scrapMeters || 0),
+      scrap_weight_kg: scrapWeight ? Number(scrapWeight) : undefined,
+      scrap_reason: scrapReason.trim() || undefined,
+    };
+    const fingerprint = JSON.stringify(request);
+    const idempotencyKey = idempotencyRef.current?.fingerprint === fingerprint
+      ? idempotencyRef.current.key
+      : globalThis.crypto.randomUUID();
+    idempotencyRef.current = { fingerprint, key: idempotencyKey };
 
     setTransforming(true);
     try {
-      const res = await api.transformRoll({
-        roll_id: verificationResult.roll.id,
-        specification_id: selectedSpecId,
-        meters_out: metersOut ? Number(metersOut) : undefined,
-        weight_out_kg: weightOut ? Number(weightOut) : undefined,
-        scrap_meters: discardedMeters,
-        scrap_weight_kg: scrapWeight ? Number(scrapWeight) : undefined,
-        scrap_reason: scrapReason.trim() || undefined,
-        virgin_qr_code: area === 'LAMINADO' ? outputVirginQr.trim().toUpperCase() : undefined,
-        notes: notes || undefined,
-      });
+      const res = await api.transformRoll({ ...request, idempotency_key: idempotencyKey });
 
       setTransformedData(res);
-      toast.success(res.message || `Rollo transformado exitosamente en ${area}`);
+      toast.success(res.message || "Transformación completada en " + area);
       if (onSuccess) onSuccess();
     } catch (err: any) {
       toast.error(err.friendlyMessage || err.message || 'Error al transformar rollo');
@@ -162,7 +167,6 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
       setTransforming(false);
     }
   };
-
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     toast.success('Código QR copiado al portapapeles');
@@ -171,6 +175,14 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
   if (!isOpen) return null;
 
   const areaColor = area === 'GLOBO' ? 'cyan' : 'indigo';
+  const selectedSpecification = verificationResult?.compatible_specifications?.find((spec: any) => Number(spec.id) === Number(selectedSpecId));
+  const maxOutputs = Math.max(1, Math.min(50, Number(selectedSpecification?.max_outputs_per_input || 1)));
+  const resultOutputs = transformedData
+    ? (Array.isArray(transformedData.outputs) ? transformedData.outputs : [{
+        ...transformedData.roll,
+        qr_code: transformedData.new_qr_code || transformedData.roll?.qr_code,
+      }])
+    : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in duration-150">
@@ -356,67 +368,63 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
                       </select>
                     </div>
 
-                    <p className="text-xs text-slate-400">Registra los metros buenos y defectuosos. Deben sumar los metros recibidos; el consumo de receta se calcula sobre todo el material procesado.</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-black uppercase text-slate-400">
-                          Metros Resultantes (m):
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={metersOut}
-                          onChange={(e) => setMetersOut(e.target.value)}
-                          className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-white focus:border-blue-500 focus:outline-none"
-                        />
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-black uppercase text-slate-200">Rollos resultantes ({outputs.length}/{maxOutputs})</p>
+                          <p className="text-xs text-slate-400">Cada salida usa un QR virgen y sus mediciones reales.</p>
+                        </div>
+                        {outputs.length < maxOutputs && (
+                          <Button type="button" onClick={() => setOutputs((current) => [...current, { virginQrCode: '', metersOut: '', weightOutKg: '' }])} className="min-h-11 shrink-0 bg-slate-700 text-white">
+                            Agregar rollo
+                          </Button>
+                        )}
                       </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-black uppercase text-slate-400">
-                          Metros de merma:
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max={verificationResult.roll.meters}
-                          step="0.01"
-                          value={scrapMeters}
-                          onChange={(e) => setScrapMeters(e.target.value)}
-                          className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-amber-400 focus:border-blue-500 focus:outline-none"
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-black uppercase text-slate-400">Peso bueno (kg):</label>
-                        <input type="number" min="0.001" step="any" value={weightOut} onChange={(e) => setWeightOut(e.target.value)} className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-emerald-400 focus:border-blue-500 focus:outline-none" />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-black uppercase text-slate-400">Peso de merma (kg, si se pesó):</label>
-                        <input type="number" min="0" step="any" value={scrapWeight} onChange={(e) => setScrapWeight(e.target.value)} className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-amber-400 focus:border-blue-500 focus:outline-none" />
+                      {outputs.map((output, index) => (
+                        <section key={index} className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/80 p-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <h4 className="text-sm font-black text-white">Rollo {index + 1}</h4>
+                            {outputs.length > 1 && (
+                              <Button type="button" variant="outline" onClick={() => setOutputs((current) => current.filter((_, outputIndex) => outputIndex !== index))} className="min-h-11">
+                                Quitar
+                              </Button>
+                            )}
+                          </div>
+                          <div className="space-y-2">
+                            <label htmlFor={"output-qr-" + index} className="text-[11px] font-black uppercase text-slate-300">Etiqueta QR virgen asignada a {area} *</label>
+                            <div className="flex gap-2">
+                              <Input id={"output-qr-" + index} value={output.virginQrCode} onChange={(event) => setOutputs((current) => current.map((item, outputIndex) => outputIndex === index ? { ...item, virginQrCode: event.target.value.toUpperCase() } : item))} placeholder="Escanea el QR del rollo producido" className="min-h-11 font-mono" />
+                              <QrScannerButton title={"Escanear QR virgen del rollo " + (index + 1)} onScan={(value) => setOutputs((current) => current.map((item, outputIndex) => outputIndex === index ? { ...item, virginQrCode: value.trim().toUpperCase() } : item))} />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                              <label htmlFor={"output-meters-" + index} className="text-[11px] font-black uppercase text-slate-300">Metros medidos (m) *</label>
+                              <input id={"output-meters-" + index} type="number" min="0.01" step="0.01" value={output.metersOut} onChange={(event) => setOutputs((current) => current.map((item, outputIndex) => outputIndex === index ? { ...item, metersOut: event.target.value } : item))} className="h-12 w-full rounded-xl border-2 border-slate-700 bg-slate-950 px-4 font-mono text-lg font-black text-white focus:border-blue-500 focus:outline-none" />
+                            </div>
+                            <div className="space-y-1.5">
+                              <label htmlFor={"output-weight-" + index} className="text-[11px] font-black uppercase text-slate-300">Peso medido (kg) *</label>
+                              <input id={"output-weight-" + index} type="number" min="0.01" step="0.01" value={output.weightOutKg} onChange={(event) => setOutputs((current) => current.map((item, outputIndex) => outputIndex === index ? { ...item, weightOutKg: event.target.value } : item))} className="h-12 w-full rounded-xl border-2 border-slate-700 bg-slate-950 px-4 font-mono text-lg font-black text-emerald-300 focus:border-blue-500 focus:outline-none" />
+                            </div>
+                          </div>
+                        </section>
+                      ))}
+                      <p className="text-xs text-slate-400">El servidor validará la conciliación de metros, la compatibilidad y el uso de cada etiqueta antes de guardar.</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-black uppercase text-slate-400">Metros de merma:</label>
+                          <input type="number" min="0" max={verificationResult.roll.meters} step="0.01" value={scrapMeters} onChange={(e) => setScrapMeters(e.target.value)} className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-amber-400 focus:border-blue-500 focus:outline-none" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-black uppercase text-slate-400">Peso de merma (kg, si se pesó):</label>
+                          <input type="number" min="0" step="0.01" value={scrapWeight} onChange={(e) => setScrapWeight(e.target.value)} className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-lg font-mono font-black text-amber-400 focus:border-blue-500 focus:outline-none" />
+                        </div>
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[11px] font-black uppercase text-slate-400">Motivo de merma:</label>
                         <input type="text" maxLength={80} value={scrapReason} onChange={(e) => setScrapReason(e.target.value)} placeholder="Opcional" className="w-full h-12 bg-slate-900 border-2 border-slate-700 rounded-xl px-4 text-sm text-white focus:border-blue-500 focus:outline-none" />
                       </div>
                     </div>
-
-                    {area === 'LAMINADO' ? (
-                      <div className="space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-4">
-                        <label className="text-xs font-black uppercase text-slate-200">QR virgen para el rollo laminado <span className="text-rose-300">*</span></label>
-                        <div className="flex gap-2">
-                          <Input value={outputVirginQr} onChange={(event) => setOutputVirginQr(event.target.value.toUpperCase())} placeholder="Escanea una etiqueta de Laminado" className="min-h-11 font-mono" />
-                          <QrScannerButton title="Escanear QR virgen de Laminado" onScan={(value) => setOutputVirginQr(value.trim().toUpperCase())} />
-                        </div>
-                        <p className="text-xs text-slate-400">La etiqueta solo se consume al confirmar la transformación. Si cancelas o falla el registro, seguirá virgen.</p>
-                      </div>
-                    ) : (
-                      <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-between">
-                        <span className="text-xs font-black uppercase text-slate-300 flex items-center gap-1.5"><Sparkles className="h-4 w-4 text-amber-400" />Nuevo QR generado:</span>
-                        <span className="font-mono text-base font-black px-3 py-1 rounded-lg bg-blue-950 text-blue-300 border border-blue-700">{verificationResult.preview_new_qr}</span>
-                      </div>
-                    )}
-
                     {/* Transformación de Costo (Visible para Administradores) */}
                     {allowCosts && (
                       <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-between text-xs">
@@ -433,7 +441,7 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
                     {/* Botón de Ejecución de Transformación */}
                     <Button
                       onClick={handleTransform}
-                      disabled={transforming || (area === 'LAMINADO' && !outputVirginQr.trim())}
+                      disabled={transforming || outputs.length > maxOutputs || outputs.some((output) => !output.virginQrCode.trim() || !output.metersOut.trim() || !output.weightOutKg.trim())}
                       className="w-full h-15 bg-blue-600 hover:bg-blue-700 text-white font-black text-base uppercase tracking-wider rounded-xl shadow-xl shadow-blue-600/30 flex items-center justify-center gap-3 transition-transform active:scale-[0.99]"
                     >
                       {transforming ? (
@@ -470,44 +478,36 @@ export const ScanAndTransformModal: React.FC<ScanAndTransformModalProps> = ({
                 </p>
               </div>
 
-              {/* Tarjeta del Nuevo QR Generado */}
-              <div className="max-w-md mx-auto p-6 rounded-2xl bg-slate-950 border-2 border-blue-500 shadow-2xl space-y-4">
-                <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block">
-                  Nuevo Código QR Oficial PTI ({area}):
-                </span>
-
-                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center gap-3">
-                  <span className="font-mono text-2xl font-black text-blue-400 tracking-wider">
-                    {transformedData.new_qr_code}
-                  </span>
-                  <button
-                    onClick={() => copyToClipboard(transformedData.new_qr_code)}
-                    className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-                    title="Copiar Código"
-                  >
-                    <Copy className="h-5 w-5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs font-mono">
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <span className="text-[10px] text-slate-400 block font-sans">Metros Finales</span>
-                    <span className="font-black text-white">{transformedData.roll.meters} m</span>
-                  </div>
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <span className="text-[10px] text-slate-400 block font-sans">Peso Final</span>
-                    <span className="font-black text-emerald-400">{transformedData.roll.weight_kg} kg</span>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-400 font-bold">Siguiente Estación:</span>
-                  <span className="px-3 py-1 rounded-lg bg-amber-950 text-amber-300 border border-amber-700 font-black uppercase">
-                    {transformedData.roll.next_allowed_stage}
-                  </span>
-                </div>
+              <div className="grid grid-cols-1 gap-3 text-left">
+                {resultOutputs.map((output: any, index: number) => (
+                  <article key={output.id || output.qr_code || index} className="rounded-xl border-2 border-blue-500 bg-slate-950 p-4 shadow-xl">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <span className="text-xs font-black uppercase tracking-wider text-slate-300">Rollo resultante {index + 1}</span>
+                      <span className="text-xs font-mono text-slate-400">{output.roll_code}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900 p-3">
+                      <span className="break-all font-mono text-lg font-black text-blue-300">{output.qr_code}</span>
+                      <button type="button" onClick={() => copyToClipboard(output.qr_code)} className="min-h-11 min-w-11 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white" title="Copiar código QR">
+                        <Copy className="mx-auto h-5 w-5" />
+                      </button>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2 text-xs font-mono">
+                      <div className="rounded-lg border border-slate-800 bg-slate-900 p-2">
+                        <span className="block font-sans text-[10px] text-slate-400">Metros registrados</span>
+                        <span className="font-black text-white">{output.meters} m</span>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-slate-900 p-2">
+                        <span className="block font-sans text-[10px] text-slate-400">Peso registrado</span>
+                        <span className="font-black text-emerald-300">{output.weight_kg} kg</span>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs">
+                      <span className="font-bold text-slate-400">Siguiente estación:</span>
+                      <span className="rounded-lg border border-amber-700 bg-amber-950 px-3 py-1 font-black uppercase text-amber-300">{output.next_allowed_stage || transformedData.roll?.next_allowed_stage}</span>
+                    </div>
+                  </article>
+                ))}
               </div>
-
               <div className="flex justify-center gap-3 pt-2">
                 <Button
                   onClick={onClose}

@@ -1,4 +1,6 @@
 const bcrypt = require('bcrypt');
+const { generateTemporaryPassword } = require('./temporaryPassword');
+const { resolveUsername } = require('./usernamePolicy');
 const { Op } = require('sequelize');
 
 const { User, Role, Area, Subarea, Permission, Notification, sequelize } = require('../../database/models');
@@ -12,22 +14,37 @@ const AuthorizationService = require('../../shared/security/authorization.servic
 const PASSWORD_SALT_ROUNDS = 12;
 
 const AREA_RESPONSIBILITY_ROLES = {
-  1: { ADMIN: ['ADMIN_ALM', 'ADMIN_ALMACEN'], SUPERVISOR: ['SUPERVISOR'] },
-  2: { ADMIN: ['ADMIN_EXT', 'ADMIN_EXTRUSION'], SUPERVISOR: ['SUPERVISOR_EXTRUSION'] },
-  3: { ADMIN: ['ADMIN_TELARES', 'ADMIN_TEL'], SUPERVISOR: ['SUPERVISOR_TELARES'] },
-  4: { ADMIN: ['ADMIN_LAMINADO'], SUPERVISOR: ['SUPERVISOR_LAMINADO'] },
-  5: { ADMIN: ['ADMIN_GLOBO'], SUPERVISOR: ['SUPERVISOR_GLOBO'] },
-  6: { ADMIN: ['ADMIN_CORTE'], SUPERVISOR: ['SUPERVISOR_CORTE'] },
+  ALMACEN: { ADMIN: ['ADMIN_ALM', 'ADMIN_ALMACEN'], SUPERVISOR: ['SUP_ALM', 'SUPERVISOR'] },
+  EXTRUSION: { ADMIN: ['ADMIN_EXT', 'ADMIN_EXTRUSION'], SUPERVISOR: ['SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION'] },
+  TELARES: { ADMIN: ['ADMIN_TELARES', 'ADMIN_TEL'], SUPERVISOR: ['SUPERVISOR_TELARES'] },
+  LAMINADO: { ADMIN: ['ADMIN_LAMINADO'], SUPERVISOR: ['SUPERVISOR_LAMINADO'] },
+  GLOBO: { ADMIN: ['ADMIN_GLOBO'], SUPERVISOR: ['SUPERVISOR_GLOBO'] },
+  CORTE: { ADMIN: ['ADMIN_CORTE'], SUPERVISOR: ['SUPERVISOR_CORTE'] },
 };
+const AREA_ROLE_CODES_BY_CODE = {
+  ALMACEN: ['ADMIN_ALM', 'ADMIN_ALMACEN', 'SUP_ALM', 'SUPERVISOR', 'WAREHOUSEMAN'],
+  EXTRUSION: ['ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION', 'OPERADOR_EXTRUSION'],
+  TELARES: ['ADMIN_TELARES', 'ADMIN_TEL', 'SUPERVISOR_TELARES', 'OPERADOR_TELARES'],
+  LAMINADO: ['ADMIN_LAMINADO', 'SUPERVISOR_LAMINADO', 'OPERADOR_LAMINADO'],
+  GLOBO: ['ADMIN_GLOBO', 'SUPERVISOR_GLOBO', 'OPERADOR_GLOBO'],
+  CORTE: ['ADMIN_CORTE', 'SUPERVISOR_CORTE', 'OPERADOR_CORTE'],
+};
+const RESPONSIBILITY_BY_ROLE = Object.entries(AREA_RESPONSIBILITY_ROLES).flatMap(([areaCode, responsibilities]) => (
+  Object.entries(responsibilities).flatMap(([kind, codes]) => codes.map((code) => [code, { areaCode, kind }]))
+)).reduce((lookup, [code, responsibility]) => ({ ...lookup, [code]: responsibility }), {});
 
 const getResponsibility = (role) => {
   const code = String(role?.code || '').toUpperCase();
-  const areaId = Number(role?.area_id);
-  const areaRoles = AREA_RESPONSIBILITY_ROLES[areaId];
-  if (!areaRoles) return null;
-  if (areaRoles.ADMIN.includes(code)) return { areaId, kind: 'ADMIN' };
-  if (areaRoles.SUPERVISOR.includes(code)) return { areaId, kind: 'SUPERVISOR' };
-  return null;
+  const responsibility = RESPONSIBILITY_BY_ROLE[code];
+  if (!responsibility) return null;
+  const areaIdValue = role?.area_id ?? role?.area?.id;
+  const areaId = areaIdValue == null ? null : Number(areaIdValue);
+  const actualAreaCode = AuthorizationService.getRoleAreaCode(role);
+  return {
+    ...responsibility,
+    areaId,
+    misconfigured: Boolean(actualAreaCode && actualAreaCode !== responsibility.areaCode),
+  };
 };
 
 const assertUserManagementActor = (currentUser) => {
@@ -39,17 +56,20 @@ const assertUserManagementActor = (currentUser) => {
 const assertAreaResponsibleCanBeRemoved = async (role, transaction) => {
   const responsibility = getResponsibility(role);
   if (!responsibility) return;
+  if (responsibility.misconfigured || responsibility.areaId == null) {
+    throwHttpError('No se pudo verificar la configuración de responsables del área.', 409);
+  }
 
-  const bucketKey = `${responsibility.areaId}:${responsibility.kind}`;
+  const bucketKey = `${responsibility.areaCode}:${responsibility.kind}`;
   await sequelize.query(
     "SELECT pg_advisory_xact_lock(hashtext('traceflow.area-responsibility'), hashtext($1))",
     { bind: [bucketKey], transaction }
   );
 
-  const roleCodes = AREA_RESPONSIBILITY_ROLES[responsibility.areaId][responsibility.kind];
+  const roleCodes = AREA_RESPONSIBILITY_ROLES[responsibility.areaCode][responsibility.kind];
   const responsibleRoles = await Role.findAll({
     attributes: ['id'],
-    where: { area_id: responsibility.areaId, code: { [Op.in]: roleCodes } },
+    where: { area_id: responsibility.areaId, code: { [Op.in]: roleCodes }, is_active: true },
     transaction,
   });
   const responsibleRoleIds = responsibleRoles.map((item) => item.id);
@@ -203,16 +223,38 @@ const validateUniqueUserFields = async ({
 
 const buildScopeWhereClause = (actorRole) => {
   const roleCode = String(actorRole?.code || '').toUpperCase();
-  const areaFallbacks = { ADMIN_EXT: 2, ADMIN_EXTRUSION: 2, SUPERVISOR_EXTRUSION: 2, OPERADOR_EXTRUSION: 2, ADMIN_TELARES: 3, ADMIN_TEL: 3, SUPERVISOR_TELARES: 3, OPERADOR_TELARES: 3 };
-  const areaId = actorRole?.area_id ?? areaFallbacks[roleCode] ?? null;
-  const isKnownAreaScopedRole = [...Object.keys(areaFallbacks), 'ADMIN_ALM', 'ADMIN_ALMACEN'].includes(roleCode);
-  const isGlobal = isAdmin({ role: actorRole }) || (!isKnownAreaScopedRole && actorRole.area_id === null && actorRole.subarea_id === null);
+  const areaFallbacks = {
+    ADMIN_ALM: 1, ADMIN_ALMACEN: 1, SUP_ALM: 1, SUPERVISOR: 1, WAREHOUSEMAN: 1,
+    ADMIN_EXT: 2, ADMIN_EXTRUSION: 2, SUPERVISOR_EXTRUSION: 2, SUPERVISOR_DE_EXTRUSION: 2, OPERADOR_EXTRUSION: 2,
+    ADMIN_TELARES: 3, ADMIN_TEL: 3, SUPERVISOR_TELARES: 3, OPERADOR_TELARES: 3,
+    ADMIN_LAMINADO: 4, SUPERVISOR_LAMINADO: 4, OPERADOR_LAMINADO: 4,
+    ADMIN_GLOBO: 5, SUPERVISOR_GLOBO: 5, OPERADOR_GLOBO: 5,
+    ADMIN_CORTE: 6, SUPERVISOR_CORTE: 6, OPERADOR_CORTE: 6,
+  };
+  const areaId = actorRole?.area_id ?? actorRole?.area?.id ?? areaFallbacks[roleCode] ?? null;
+  const areaCode = AuthorizationService.getRoleAreaCode(actorRole);
+  const isKnownAreaScopedRole = Boolean(areaCode) || Object.keys(areaFallbacks).includes(roleCode);
+  const isGlobal = isAdmin({ role: actorRole }) || (!isKnownAreaScopedRole && areaId == null && actorRole.subarea_id === null);
   if (isGlobal) {
     return {}; // No filter, can see everyone
   }
 
   const isAreaAdmin = areaId !== null && actorRole.subarea_id === null;
   if (isAreaAdmin) {
+    const knownAreaRoleCodes = AREA_ROLE_CODES_BY_CODE[areaCode];
+    if (knownAreaRoleCodes) {
+      return {
+        [Op.or]: [
+          { '$role.area_id$': areaId },
+          {
+            [Op.and]: [
+              { '$role.area_id$': null },
+              { '$role.code$': { [Op.in]: knownAreaRoleCodes } },
+            ],
+          },
+        ],
+      };
+    }
     return { '$role.area_id$': areaId };
   }
 
@@ -266,28 +308,9 @@ const createUser = async (payload, currentUser) => {
       throwHttpError('No tienes permisos para asignar este rol.', 403);
     }
 
-    // Auto-generar username basado en las 3 primeras letras del nombre y apellido
-    const normalizeName = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z]/g, '').toUpperCase();
-    const cleanFirstName = normalizeName(payload.first_name);
-    const cleanLastName = normalizeName(payload.last_name);
-    const baseUsername = `${cleanFirstName.substring(0, 3)}${cleanLastName.substring(0, 3)}`;
-    if (baseUsername.length < 3) {
-      throwHttpError('No se pudo generar el usuario. Verifica nombre y apellidos.', 400);
-    }
-
-    let generatedUsername = baseUsername;
-    let seq = 1;
-    let exists = true;
-    while(exists) {
-      const user = await User.findOne({ where: { username: generatedUsername }, transaction });
-      if (user) {
-        generatedUsername = `${baseUsername}${String(seq).padStart(3, '0')}`;
-        seq++;
-      } else {
-        exists = false;
-      }
-    }
-    payload.username = generatedUsername;
+    payload.username = await resolveUsername(payload, async (username) => Boolean(
+      await User.findOne({ where: { username }, transaction })
+    ));
 
     await validateUniqueUserFields({
       email: payload.email,
@@ -301,7 +324,8 @@ const createUser = async (payload, currentUser) => {
       isActive = false;
     }
     
-    const tempPassword = payload.password || Math.random().toString(36).slice(-8) + '1Aa@';
+    const generatedTemporaryPassword = !payload.password;
+    const tempPassword = payload.password || generateTemporaryPassword();
     const passwordHash = await bcrypt.hash(tempPassword, PASSWORD_SALT_ROUNDS);
 
     const createdUser = await User.create(
@@ -315,7 +339,7 @@ const createUser = async (payload, currentUser) => {
         password_hash: passwordHash,
         role_id: roleToAssign.id,
         is_active: isActive,
-        must_change_password: payload.must_change_password ?? true,
+        must_change_password: generatedTemporaryPassword || (payload.must_change_password ?? true),
       },
       { transaction }
     );
@@ -351,7 +375,10 @@ const createUser = async (payload, currentUser) => {
     }
 
     const user = await findVisibleUserById(createdUser.id, transaction);
-    return buildUserResponse(user);
+    return {
+      user: buildUserResponse(user),
+      temporary_password: generatedTemporaryPassword ? tempPassword : null,
+    };
   });
 };
 
@@ -552,4 +579,7 @@ module.exports = {
   updateUser,
   deleteUser,
   requestDeactivation,
+  buildScopeWhereClause,
+  getResponsibility,
+  assertAreaResponsibleCanBeRemoved,
 };

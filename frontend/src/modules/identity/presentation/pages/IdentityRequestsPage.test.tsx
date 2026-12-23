@@ -25,7 +25,7 @@ describe('IdentityRequestsPage', () => {
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
   it('lets an area operator create a persistent QR request from the form', () => {
-    mocks.user = { id: 9, role: { code: 'SUPERVISOR_EXTRUSION' }, area: { code: 'EXTRUSION' } };
+    mocks.user = { id: 9, role: { code: 'SUPERVISOR_EXTRUSION' }, area: { id: 1, code: 'EXTRUSION' } };
     render(<IdentityRequestsPage />);
     fireEvent.change(screen.getByLabelText('Cantidad de QR'), { target: { value: '4' } });
     fireEvent.change(screen.getByLabelText('Notas para Almacén'), { target: { value: 'Racks del turno' } });
@@ -40,7 +40,7 @@ describe('IdentityRequestsPage', () => {
   });
 
   it('lets the Almacén supervisor fulfill with destination-compatible virgin QR only', () => {
-    mocks.user = { id: 1, role: { code: 'SUPERVISOR_ALMACEN' }, area: { id: 1, code: 'ALMACEN' } };
+    mocks.user = { id: 1, role: { code: 'SUPERVISOR_ALMACEN' }, area: { id: 4, code: 'ALMACEN' } };
     mocks.requestsQuery = {
       data: [{ id: 41, area_id: 2, requested_by: 9, requested_quantity: 1, notes: null, requested_at: '2026-11-27T10:00:00.000Z', delivered_by: null, delivered_at: null, delivered_quantity: 0, status: 'PENDING', area: { id: 2, code: 'EXTRUSION', name: 'Extrusión' }, items: [] }],
       isLoading: false, error: null, refetch: vi.fn(),
@@ -62,5 +62,26 @@ describe('IdentityRequestsPage', () => {
       { requestId: 41, qrCodeIds: [71] },
       expect.objectContaining({ onSuccess: expect.any(Function) }),
     );
+  });
+
+  it('uses the authenticated area ID instead of assuming installation-specific IDs', () => {
+    mocks.user = {
+      id: 9,
+      role: { code: 'ADMIN_EXT', area_id: 11, area: { id: 11, code: 'EXTRUSION' } },
+      area: { id: 11, code: 'EXTRUSION' },
+    };
+    render(<IdentityRequestsPage />);
+    expect(screen.getByRole('button', { name: 'Solicitar para EXTRUSION' })).toBeInTheDocument();
+  });
+
+  it('rejects conflicting effective area IDs even when the area code matches', () => {
+    mocks.user = {
+      id: 9,
+      role: { code: 'ADMIN_EXT', area_id: 1, area: { id: 1, code: 'EXTRUSION' } },
+      area: { id: 4, code: 'EXTRUSION' },
+    };
+    render(<IdentityRequestsPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent('no pertenece a un área operativa autorizada');
+    expect(screen.queryByRole('button', { name: 'Solicitar para EXTRUSION' })).not.toBeInTheDocument();
   });
 });

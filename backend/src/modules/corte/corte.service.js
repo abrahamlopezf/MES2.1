@@ -10,6 +10,10 @@ const {
 } = require('../../database/models');
 const normalizeViajeroQr = require('../../shared/utils/normalizeViajeroQr');
 const rollTransformation = require('../wip/rollTransformation');
+const {
+  findCatalogMasterSpecifications,
+  findCatalogMasterSpecificationById,
+} = require('../laminado/laminadoSpecificationCatalogReads');
 
 const ACTIVE_RESERVATION_STATES = ['REQUESTED', 'PICKED', 'AWAITING_DISPATCH', 'IN_TRANSIT'];
 const ACTIVE_PROCESS_ORDER_STATES = ['REQUESTED', 'PARTIALLY_PICKED', 'PICKED', 'IN_PROCESS', 'AWAITING_DISPATCH', 'IN_TRANSIT'];
@@ -64,7 +68,11 @@ class CorteService {
   async getDemandOptions({ transaction } = {}) {
     const [rolls, specs] = await Promise.all([
       this.getEligibleRollEntities({ transaction }),
-      LaminadoSpecification.findAll({ where: { is_active: true }, order: [['code', 'ASC']], transaction }),
+      findCatalogMasterSpecifications(LaminadoSpecification, {
+        activeOnly: true,
+        order: [['code', 'ASC']],
+        transaction,
+      }),
     ]);
     return specs.map((spec) => ({
       id: spec.id,
@@ -99,7 +107,7 @@ class CorteService {
       where,
       include: [
         { model: User, as: 'requester', attributes: ['id', 'first_name', 'last_name', 'username'] },
-        { model: LaminadoSpecification, as: 'targetSpecification', attributes: ['id', 'code', 'output_pti_code', 'output_product_name'], required: false },
+        { model: LaminadoSpecification, as: 'targetSpecification', attributes: ['id', 'code', 'output_pti_code', 'output_product_name'], where: { is_catalog_master: true }, required: false },
         { model: CorteLaminadoOrderItem, as: 'items', include: [{ model: ViajeroRoll, as: 'roll', include: [
           { model: Loom, as: 'loom', attributes: ['id', 'code', 'name'] },
           { model: ProductionBom, as: 'bom', attributes: ['id', 'code', 'name'] },
@@ -140,7 +148,10 @@ class CorteService {
       // La ficha es catálogo de solo lectura para el runtime QA. No cambia en
       // esta operación; bloquearla con FOR UPDATE exigiría permiso de escritura
       // sobre Master Data y ampliaría innecesariamente el acceso de la aplicación.
-      const spec = await LaminadoSpecification.findByPk(Number(specificationId), { transaction });
+      const spec = await findCatalogMasterSpecificationById(LaminadoSpecification, Number(specificationId), {
+        activeOnly: true,
+        transaction,
+      });
       if (!spec || !spec.is_active) throw httpError(400, 'Selecciona un PTI de Laminado activo.');
       const order = await CorteLaminadoOrder.create({ order_number: `CLP-${randomUUID()}`, requested_by: requestedBy, target_specification_id: spec.id, requested_roll_count: quantity, notes: String(notes || '').trim() || null }, { transaction });
       const number = `CL-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(order.id).padStart(6, '0')}`;
@@ -171,7 +182,10 @@ class CorteService {
       if (roll.current_stage !== 'TELARES' || roll.status !== 'DISPONIBLE' || !roll.is_active) throw httpError(409, `El rollo ${roll.roll_code} ya no está disponible en Telares.`);
       if (!normalizeRoute(roll.route).includes('LAMINADO')) throw httpError(409, 'El QR no tiene ruta autorizada a Laminado.');
       if (String(roll.next_allowed_stage).toUpperCase() !== 'LAMINADO') throw httpError(409, `El rollo ${roll.roll_code} no tiene Laminado como siguiente etapa.`);
-      const spec = await LaminadoSpecification.findByPk(order.target_specification_id, { transaction });
+      const spec = await findCatalogMasterSpecificationById(LaminadoSpecification, order.target_specification_id, {
+        activeOnly: true,
+        transaction,
+      });
       if (!spec || !spec.is_active || !rollTransformation.compatibility(spec, roll, 'LAMINADO')) throw httpError(409, `El rollo ${roll.roll_code} no es compatible con el PTI solicitado (${spec?.output_pti_code || spec?.code || 'no definido'}).`);
       const reservation = await CorteLaminadoOrderItem.findOne({ where: { roll_id: roll.id, status: { [Op.in]: ACTIVE_RESERVATION_STATES } }, transaction, lock: transaction.LOCK.UPDATE });
       if (reservation) throw httpError(409, `El rollo ${roll.roll_code} ya está reservado por otra orden.`);
@@ -383,7 +397,9 @@ class CorteService {
     const stage = stageForArea(destination);
     const Specification = specificationModelForArea(destination);
     const [specs, rolls] = await Promise.all([
-      Specification.findAll({ where: { is_active: true }, order: [['code', 'ASC']] }),
+      destination === 'LAMINADO'
+        ? findCatalogMasterSpecifications(Specification, { activeOnly: true, order: [['code', 'ASC']] })
+        : Specification.findAll({ where: { is_active: true }, order: [['code', 'ASC']] }),
       this.getProcessEligibleRolls(destination),
     ]);
     return specs.map((spec) => ({
@@ -402,7 +418,7 @@ class CorteService {
       where,
       include: [
         { model: User, as: 'requester', attributes: ['id', 'first_name', 'last_name', 'username'] },
-        { model: LaminadoSpecification, as: 'targetSpecification', required: false },
+        { model: LaminadoSpecification, as: 'targetSpecification', where: { is_catalog_master: true }, required: false },
         { model: GloboSpecification, as: 'targetGloboSpecification', required: false },
         { model: CorteLaminadoOrderItem, as: 'items', include: [{ model: ViajeroRoll, as: 'roll', include: [
           { model: Loom, as: 'loom', attributes: ['id', 'code', 'name'] },
@@ -440,7 +456,9 @@ class CorteService {
       // La especificación pertenece a Master Data y el runtime QA solo puede
       // consultarla. No es mutable durante esta operación; FOR UPDATE exigiría
       // privilegios de escritura sin proteger ningún dato operativo.
-      const spec = await Specification.findByPk(Number(specificationId), { transaction });
+      const spec = destination === 'LAMINADO'
+        ? await findCatalogMasterSpecificationById(Specification, Number(specificationId), { activeOnly: true, transaction })
+        : await Specification.findByPk(Number(specificationId), { transaction });
       if (!spec || !spec.is_active) throw httpError(400, `Selecciona una especificación activa de ${destination}.`);
       const order = await CorteLaminadoOrder.create({
         order_number: `CL-${randomUUID()}`, requested_by: requestedBy,
@@ -479,7 +497,7 @@ class CorteService {
       const queuedOrders = await CorteLaminadoOrder.findAll({
         where: { destination_area_code: requestedDestination, status: { [Op.in]: ['REQUESTED', 'PARTIALLY_PICKED'] } },
         include: [
-          { model: LaminadoSpecification, as: 'targetSpecification', required: false },
+          { model: LaminadoSpecification, as: 'targetSpecification', where: { is_catalog_master: true }, required: false },
           { model: GloboSpecification, as: 'targetGloboSpecification', required: false },
         ], order: [['is_urgent', 'DESC'], ['requested_at', 'ASC'], ['id', 'ASC']],
         transaction, lock: { level: transaction.LOCK.UPDATE, of: CorteLaminadoOrder },

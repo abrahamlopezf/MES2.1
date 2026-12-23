@@ -26,14 +26,26 @@ class ReceptionController {
       return res.status(200).json(result);
 
     } catch (error) {
-      console.error('Error en ReceptionController.receiveMaterial:', error);
+      if (process.env.DB_TEST_PROFILE === 'industrial-disposable') {
+        const dbError = error.parent || error.original;
+        const object = /permission denied for (?:table|relation|sequence) ([a-z_][a-z0-9_]*)/i.exec(String(dbError?.message || ''))?.[1];
+        const statement = /^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.exec(String(error.sql || ''))?.[1]?.toUpperCase();
+        const source = /[\\/]backend[\\/]src[\\/](modules[\\/][a-z0-9_\\/.\-]+\.js:\d+:\d+)/i.exec(String(error.stack || ''))?.[1];
+        console.error(JSON.stringify({ event: 'api_request_error', type: String(error.name || 'Error').slice(0, 80),
+          statusCode: error.statusCode || 500, method: req.method, path: req.path,
+          ...(source ? { source } : {}),
+          ...(dbError?.code && /^[A-Z0-9]{5}$/.test(dbError.code) ? { databaseCode: dbError.code } : {}),
+          ...(object ? { databaseObject: object, statementKind: statement } : {}) }));
+      } else {
+        console.error('Error en ReceptionController.receiveMaterial:', error);
+      }
       
       // Manejo de errores de negocio vs errores de sistema
       const status = error.statusCode || (error.message.includes('no existe') || error.message.includes('estado') ? 400 : 500);
       
       return res.status(status).json({
         message: 'No se pudo completar la recepción',
-        error: error.message
+        error: process.env.DB_TEST_PROFILE === 'industrial-disposable' && status >= 500 ? undefined : error.message
       });
     }
   }

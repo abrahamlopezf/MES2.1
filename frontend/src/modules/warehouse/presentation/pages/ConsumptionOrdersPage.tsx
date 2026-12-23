@@ -23,6 +23,8 @@ export const ConsumptionOrdersPage: React.FC = () => {
   const isWarehouseUser = ['ADMIN_ALM', 'OPERATOR_ALM', 'SUPERADMIN', 'ADMIN_GENERAL', 'ADMIN_GRAL', 'ADMIN'].includes(user?.role?.code);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOrders, setHasLoadedOrders] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<string>(''); // empty means all
   const [searchTerm, setSearchTerm] = useState('');
   
@@ -108,8 +110,11 @@ export const ConsumptionOrdersPage: React.FC = () => {
       const url = queryString ? `/warehouse/consumption-orders?${queryString}` : '/warehouse/consumption-orders';
       const response = await axiosClient.get(url);
       setOrders(response.data);
+      setHasLoadedOrders(true);
+      setLoadError(false);
     } catch (error) {
       console.error('Error fetching orders:', error);
+      setLoadError(true);
     } finally {
       if (!isSilent) setLoading(false);
     }
@@ -232,9 +237,28 @@ export const ConsumptionOrdersPage: React.FC = () => {
         </CollapsibleFilterPanel>
 
       <div className="bg-card rounded-2xl shadow-sm border border-border flex-1 flex flex-col overflow-hidden">
+        {loadError && (
+          <div role="alert" className="flex flex-col gap-3 border-b border-destructive/30 bg-destructive/10 p-4 text-foreground sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm font-semibold">
+              {hasLoadedOrders
+                ? 'No se pudo actualizar la lista. Se conservan los datos recibidos anteriormente.'
+                : 'No se pudieron cargar las órdenes. Verifica la conexión e inténtalo de nuevo.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => fetchOrders()}
+              disabled={loading}
+              className="min-h-11 rounded-lg border border-border bg-card px-4 py-2 text-sm font-bold text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
         <div className="flex-1 overflow-auto">
           {loading ? (
             <div className="p-8 text-center text-muted-foreground">Cargando órdenes...</div>
+          ) : loadError && !hasLoadedOrders ? (
+            <div className="p-8 text-center text-muted-foreground">La lista no está disponible todavía.</div>
           ) : filteredOrders.length === 0 ? (
             <div className="p-12 flex flex-col items-center justify-center text-center">
               <Icon name={searchTerm ? 'search_off' : 'inventory_2'} size={48} className="text-muted-foreground/50 mb-4" />
@@ -250,10 +274,9 @@ export const ConsumptionOrdersPage: React.FC = () => {
                 {filteredOrders.map(order => {
                   const conf = getStatusConfig(order.status);
                   return (
-                    <div 
+                    <article
                       key={order.uuid} 
-                      onClick={() => setSelectedOrderUuid(order.uuid)}
-                      className="p-4 flex flex-col gap-3 bg-card hover:bg-muted/20 active:bg-muted/40 transition-colors cursor-pointer"
+                      className="p-4 flex flex-col gap-3 bg-card"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -279,13 +302,14 @@ export const ConsumptionOrdersPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); setSelectedOrderUuid(order.uuid); }}
-                        className="w-full py-2 bg-secondary/80 border border-border rounded-xl text-xs font-bold hover:border-primary/50 hover:text-primary transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderUuid(order.uuid)}
+                        className="min-h-11 w-full py-2 bg-secondary/80 border border-border rounded-xl text-sm font-bold hover:border-primary/50 hover:text-primary transition-all flex items-center justify-center gap-1.5"
                       >
                         <Icon name="visibility" size={16} /> Ver Detalles de la Orden
                       </button>
-                    </div>
+                    </article>
                   );
                 })}
               </div>

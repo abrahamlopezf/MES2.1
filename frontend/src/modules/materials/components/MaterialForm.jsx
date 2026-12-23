@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Save, X, QrCode, ShieldAlert, Sparkles, CheckCircle2, AlertCircle, Info, Layers } from '@/design-system/components/Icon/googleIconCompat';
+import { Save, X, QrCode, ShieldAlert, Sparkles, CheckCircle2, Layers } from '@/design-system/components/Icon/googleIconCompat';
 import { useConfirmAction } from '../../../providers/ConfirmProvider';
-import { TFAlert, TFButton, TFCard, TFCardContent, TFInput, TFSelect, TFTextarea } from '../../../components/tf-ui';
+import { TFAlert, TFButton, TFInput, TFSelect, TFTextarea } from '../../../components/tf-ui';
 import MasterDataActionDialog from '../../../components/shared/MasterDataActionDialog';
 import { useAuthStore } from '../../../store/authStore';
 
@@ -18,7 +18,9 @@ import {
   useActiveTagsQuery
 } from '../hooks/useMaterialsQueries';
 
-export const parseArticleAndName = (input, existingCodes = []) => {
+const EMPTY_LIST = Object.freeze([]);
+
+const parseArticleAndName = (input, existingCodes = []) => {
   if (!input || typeof input !== 'string') {
     return {
       rawInput: '',
@@ -124,14 +126,14 @@ const MaterialForm = ({
   const { data: rankingsData } = useRankingsQuery();
   const { data: tagsData, isLoading: isTagsLoading, isError: tagsLoadError } = useActiveTagsQuery();
 
-  const families = familiesData?.items || [];
-  const codes = codesData?.items || [];
-  const types = typesData?.items || [];
-  const brands = brandsData?.items || [];
-  const locations = locationsData?.items || [];
-  const units = unitsData?.items || [];
-  const rankings = rankingsData?.items || [];
-  const activeTags = tagsData || [];
+  const families = familiesData?.items || EMPTY_LIST;
+  const codes = codesData?.items || EMPTY_LIST;
+  const types = typesData?.items || EMPTY_LIST;
+  const brands = brandsData?.items || EMPTY_LIST;
+  const locations = locationsData?.items || EMPTY_LIST;
+  const units = unitsData?.items || EMPTY_LIST;
+  const rankings = rankingsData?.items || EMPTY_LIST;
+  const activeTags = tagsData || EMPTY_LIST;
 
   const [formData, setFormData] = useState({
     ranking_id: initialData?.ranking_id || '',
@@ -303,7 +305,10 @@ const MaterialForm = ({
   };
 
   const familyOptions = families.map(f => ({ value: f.uuid || String(f.id), label: `${f.code} - ${f.name}` }));
-  const codeOptions = codes.map(c => ({ value: c.uuid || String(c.id), label: `${c.code} - ${c.name}` }));
+  const codeOptions = codes.map(c => ({
+    value: c.uuid || String(c.id),
+    label: c.name && c.name !== c.code ? `${c.code} - ${c.name}` : c.code,
+  }));
   
   // Group Types by Recommended (used by family) and Others
   const recommendedTypes = types.filter(t => validTypeUuids.has(t.uuid || String(t.id)));
@@ -329,8 +334,6 @@ const MaterialForm = ({
   }));
 
   const unitOptions = units.map(u => ({ value: u.uuid || String(u.id), label: `${u.code} - ${u.name}` }));
-  const rankingOptions = rankings.map(r => ({ value: String(r.id), label: `${r.nomenclature} - ${r.name}` }));
-
   const selectedFamily = families.find(f => f.uuid === formData.family_uuid);
   const selectedCode = codes.find(c => c.uuid === formData.material_code_uuid);
 
@@ -657,9 +660,11 @@ const MaterialForm = ({
                             <span className="font-mono font-bold text-primary px-1.5 py-0.5 rounded bg-primary/10 text-[11px] shrink-0 border border-primary/20">
                               {item.code}
                             </span>
-                            <span className="text-card-foreground truncate font-medium group-hover:text-primary transition-colors">
-                              {item.name}
-                            </span>
+                            {item.name && item.name !== item.code && (
+                              <span className="text-card-foreground truncate font-medium group-hover:text-primary transition-colors">
+                                {item.name}
+                              </span>
+                            )}
                           </div>
                           <span className="text-[10px] text-primary opacity-0 group-hover:opacity-100 font-semibold shrink-0">
                             Seleccionar

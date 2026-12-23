@@ -32,7 +32,7 @@ export const ReceptionWorkflow = {
       on: { SUCCESS: 'SUBMITTING', FAILURE: 'FORM_READY' }
     },
     SUBMITTING: {
-      on: { DONE: 'SUCCESS', FAIL: 'ERROR' }
+      on: { DONE: 'SUCCESS', FAIL: 'FORM_READY' }
     },
     SUCCESS: {
       on: { RESTART: 'INITIAL', FINISH: 'FINISHED' },

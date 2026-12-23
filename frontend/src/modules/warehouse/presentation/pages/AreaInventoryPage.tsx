@@ -38,7 +38,7 @@ export function AreaInventoryPage() {
   const hasFilters = Boolean(search || tag || family || ranking);
   const clearFilters = () => { setSearch(''); setTag(''); setFamily(''); setRanking(''); };
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, refetch: refetchInventory } = useQuery({
     queryKey: ['area-inventory', search, tag, family, ranking],
     queryFn: async () => {
       const response = await axiosClient.get('/warehouse/area-inventory', {
@@ -48,7 +48,12 @@ export function AreaInventoryPage() {
     }
   });
 
-  const { data: ordersData, isLoading: isLoadingOrders } = useQuery({
+  const {
+    data: ordersData,
+    isLoading: isLoadingOrders,
+    isError: isOrdersError,
+    refetch: refetchOrders,
+  } = useQuery({
     queryKey: ['area-orders', user?.area_id],
     queryFn: async () => {
       const url = user?.area_id && !isGlobalAdmin ? `/warehouse/consumption-orders?area_id=${user.area_id}` : `/warehouse/consumption-orders`;
@@ -188,12 +193,13 @@ export function AreaInventoryPage() {
               <span className="font-bold">Cargando inventario de área...</span>
             </div>
           ) : isError ? (
-            <div className="p-6 bg-red-50 border border-red-200 rounded-xl shadow-sm text-center">
-              <AlertCircle size={40} className="text-red-500 mx-auto mb-3" />
-              <h3 className="text-red-600 font-bold mb-1">Error de Búsqueda</h3>
-              <p className="text-sm font-semibold text-red-800">
-                {(error as any)?.response?.data?.message || 'Error al obtener el inventario del área.'}
-              </p>
+            <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-6 text-center text-foreground">
+              <AlertCircle size={40} className="text-destructive" />
+              <h3 className="font-bold">No se pudo cargar el inventario del área</h3>
+              <p className="text-sm text-muted-foreground">Las existencias no están disponibles. Intenta consultar de nuevo.</p>
+              <Button variant="outline" size="lg" onClick={() => refetchInventory()} className="min-h-11">
+                Reintentar
+              </Button>
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="p-12 bg-card border border-border rounded-xl shadow-sm text-center flex flex-col items-center">
@@ -276,6 +282,15 @@ export function AreaInventoryPage() {
                 <div className="flex flex-col items-center justify-center p-12 text-slate-500 bg-card rounded-xl border border-border shadow-sm">
                   <Loader2 className="animate-spin mb-4" size={40} />
                   <span className="font-bold">Cargando órdenes de ingreso...</span>
+                </div>
+              ) : isOrdersError ? (
+                <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-6 text-center text-foreground">
+                  <AlertCircle size={40} className="text-destructive" />
+                  <h3 className="font-bold">No se pudieron cargar las órdenes</h3>
+                  <p className="text-sm text-muted-foreground">La lista no está disponible. Intenta consultar de nuevo.</p>
+                  <Button variant="outline" size="lg" onClick={() => refetchOrders()} className="min-h-11">
+                    Reintentar
+                  </Button>
                 </div>
               ) : filteredOrders.length === 0 ? (
                 <div className="p-12 bg-card border border-border rounded-xl shadow-sm text-center flex flex-col items-center">

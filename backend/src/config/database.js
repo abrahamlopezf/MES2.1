@@ -3,6 +3,8 @@ const env = require('./env');
 const {
   validateAndResolveDbConfig,
   verifyPostgresConnectionIdentity,
+  verifyDisposableTestTarget,
+  verifyIndustrialDisposableTestTarget,
 } = require('./dbGuard');
 
 // Re-validar en el punto de creación de Sequelize (fail-closed)
@@ -18,7 +20,7 @@ const sequelize = activeDbConfig.useDatabaseUrl
       dialectOptions: {
         ssl: {
           require: true,
-          rejectUnauthorized: false,
+          rejectUnauthorized: true,
         },
       },
 
@@ -64,6 +66,11 @@ const testDatabaseConnection = async () => {
     const resolved = validateAndResolveDbConfig(process.env);
     await sequelize.authenticate();
     const identity = await verifyPostgresConnectionIdentity(sequelize, resolved);
+    if (resolved.appEnv === 'test' && process.env.DB_TEST_PROFILE === 'disposable') {
+      await verifyDisposableTestTarget(sequelize, process.env);
+    } else if (resolved.appEnv === 'test' && process.env.DB_TEST_PROFILE === 'industrial-disposable') {
+      await verifyIndustrialDisposableTestTarget(sequelize, process.env);
+    }
 
     console.log(
       `✅ PostgreSQL conectado correctamente [APP_ENV=${resolved.appEnv} | DB=${identity.db} | HOST=${identity.addr || resolved.host}:${identity.port || resolved.port}].`

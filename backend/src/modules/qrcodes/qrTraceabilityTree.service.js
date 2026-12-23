@@ -10,6 +10,15 @@ const AREA_CODE_BY_ID = {
   6: 'CORTE',
 };
 
+const VIRGIN_QR_STATUSES = new Set(['GENERATED', 'AVAILABLE', 'UNASSIGNED', 'ASSIGNED', 'GENERADO', 'DISPONIBLE']);
+
+const isUnlinkedVirginQrRecord = (qrRecord) => {
+  const status = String(qrRecord?.status || '').trim().toUpperCase();
+  return VIRGIN_QR_STATUSES.has(status)
+    && !String(qrRecord?.entity_type || '').trim()
+    && qrRecord?.entity_id == null;
+};
+
 const formatUserFullName = (user) => {
   if (!user) return null;
   const full = `${user.first_name || ''} ${user.last_name || ''}`.trim();
@@ -298,7 +307,7 @@ const computeOperationalRouting = ({
   if (qrRecord) {
     const status = String(qrRecord.status || '').toUpperCase();
     const assignedAreaCode = normalizeAreaCode(qrRecord.assignedArea);
-    const isVirgin = ['GENERATED', 'AVAILABLE', 'UNASSIGNED', 'ASSIGNED', 'GENERADO', 'DISPONIBLE'].includes(status);
+    const isVirgin = VIRGIN_QR_STATUSES.has(status);
 
     if (isVirgin) {
       if (!assignedAreaCode || assignedAreaCode === 'ALMACEN') {
@@ -369,6 +378,50 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     });
   }
 
+  // A canonically virgin QR has no linked entity. Its current database record
+  // is the source of truth, so do not join unrelated production domains just
+  // to rediscover that it is still unassigned. Preserve the same event, route,
+  // and identity-tree response used by the full lookup below.
+  if (isUnlinkedVirginQrRecord(qrRecord)) {
+    const rawEvents = await db.TraceabilityEvent.findAll({
+      where: { qr_code_id: qrRecord.id },
+      include: eventInclude,
+      order: [['created_at', 'ASC']],
+    });
+    const events = rawEvents.map(buildEventResponse);
+    const operationalRouting = computeOperationalRouting({ scannedCode: cleanCode, qrRecord });
+    const createdAt = qrRecord.created_at || qrRecord.createdAt || null;
+    return {
+      qr: buildQrResponse(qrRecord),
+      events,
+      inventory: null,
+      operational_routing: operationalRouting,
+      traceability_tree: [{
+        stage_key: 'QR_IDENTIDAD',
+        step_number: 1,
+        title: 'Generación y Asignación de Etiqueta QR',
+        area_name: qrRecord.assignedArea?.name || 'Centro de Identidad QR',
+        status: qrRecord.status,
+        timestamp: createdAt,
+        items: [{
+          type: 'QR_VIRGEN',
+          title: `Etiqueta QR ${qrRecord.qr_code}`,
+          qr_code: qrRecord.qr_code,
+          status: qrRecord.status,
+          timestamp: createdAt,
+          details: [
+            { label: 'Código QR', value: qrRecord.qr_code },
+            { label: 'Lote de Impresión', value: qrRecord.batch?.batch_code || 'Individual' },
+            { label: 'Área Asignada', value: qrRecord.assignedArea?.name || 'Almacén / General' },
+            { label: 'Estado Actual', value: qrRecord.status },
+            { label: 'Creado por', value: formatUserFullName(qrRecord.creator) || 'Sistema' },
+          ],
+        }],
+      }],
+      lineage_completeness: buildLineageCompleteness([]),
+    };
+  }
+
   // Check ViajeroRoll
   let viajeroRoll = await db.ViajeroRoll.findOne({
     where: {
@@ -380,7 +433,12 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     include: [
       { model: db.Loom, as: 'loom', include: [{ model: db.Subarea, as: 'subarea' }] },
       { model: db.ProductionBom, as: 'bom' },
-      { model: db.LoomRun, as: 'run', include: [{ model: db.User, as: 'operator' }] },
+      {
+        model: db.LoomRun,
+        as: 'run',
+        attributes: ['id', 'folio', 'operator_id', 'shift', 'status', 'meters_planned', 'meters_produced', 'total_weight_produced_kg', 'started_at', 'created_at', 'finished_at'],
+        include: [{ model: db.User, as: 'operator' }],
+      },
       { model: db.User, as: 'operator' },
       { model: db.User, as: 'shiftSupervisor' },
       {
@@ -431,17 +489,17 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
   let preparation = await db.ProcessPreparation.findOne({
     where: { [Op.or]: prepOrConditions },
     include: [
-      { model: db.ProcessFormula, as: 'formula' },
+      { model: db.ProcessFormula, as: 'formula', attributes: ['id', 'name'] },
       {
         model: db.ProcessPreparationInput,
         as: 'inputs',
         include: [
-          { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+          { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
           {
             model: db.Lote,
             as: 'sourceLot',
             include: [
-              { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+              { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
               { model: db.Supplier, as: 'supplier' },
               { model: db.Location, as: 'location' },
               { model: db.User, as: 'user' },
@@ -478,17 +536,17 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
   if (!preparation && extruderQueue?.process_preparation_id) {
     preparation = await db.ProcessPreparation.findByPk(extruderQueue.process_preparation_id, {
       include: [
-        { model: db.ProcessFormula, as: 'formula' },
+        { model: db.ProcessFormula, as: 'formula', attributes: ['id', 'name'] },
         {
           model: db.ProcessPreparationInput,
           as: 'inputs',
           include: [
-            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
             {
               model: db.Lote,
               as: 'sourceLot',
               include: [
-                { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+                { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
                 { model: db.Supplier, as: 'supplier' },
                 { model: db.Location, as: 'location' },
                 { model: db.User, as: 'user' },
@@ -533,12 +591,12 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
         model: db.ConsumptionOrderItem,
         as: 'items',
         include: [
-          { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+          { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
           {
             model: db.Lote,
             as: 'lote',
             include: [
-              { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+              { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
               { model: db.Supplier, as: 'supplier' },
               { model: db.Location, as: 'location' },
               { model: db.User, as: 'user' },
@@ -558,14 +616,14 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     wipItem = await db.WipInventory.findOne({
       where: { qr_code_id: qrRecord.id },
       include: [
-        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
         { model: db.Area, as: 'area' },
         { model: db.QrCode, as: 'qr_code' },
         {
           model: db.Lote,
           as: 'lote',
           include: [
-            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
             { model: db.Supplier, as: 'supplier' },
             { model: db.Location, as: 'location' },
             { model: db.User, as: 'user' },
@@ -578,7 +636,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     orderItem = await db.ConsumptionOrderItem.findOne({
       where: { child_qr_id: qrRecord.id },
       include: [
-        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
         { model: db.QrCode, as: 'child_qr' },
         {
           model: db.ConsumptionOrder,
@@ -594,7 +652,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
           model: db.Lote,
           as: 'lote',
           include: [
-            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
             { model: db.Supplier, as: 'supplier' },
             { model: db.Location, as: 'location' },
             { model: db.User, as: 'user' },
@@ -613,7 +671,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
   let directLote = await db.Lote.findOne({
     where: { [Op.or]: loteOrConditions },
     include: [
-      { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+      { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
       { model: db.Supplier, as: 'supplier' },
       { model: db.Location, as: 'location' },
       { model: db.User, as: 'user' },
@@ -754,17 +812,17 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     const preps = await db.ProcessPreparation.findAll({
       where: { id: { [Op.in]: prepIdsFromEntries } },
       include: [
-        { model: db.ProcessFormula, as: 'formula' },
+        { model: db.ProcessFormula, as: 'formula', attributes: ['id', 'name'] },
         {
           model: db.ProcessPreparationInput,
           as: 'inputs',
           include: [
-            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
             {
               model: db.Lote,
               as: 'sourceLot',
               include: [
-                { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+                { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
                 { model: db.Supplier, as: 'supplier' },
                 { model: db.Location, as: 'location' },
                 { model: db.User, as: 'user' },
@@ -850,7 +908,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     const relatedOrderItems = await db.ConsumptionOrderItem.findAll({
       where: { [Op.or]: itemOr },
       include: [
-        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+        { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
         { model: db.QrCode, as: 'child_qr' },
         {
           model: db.ConsumptionOrder,
@@ -866,7 +924,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
           model: db.Lote,
           as: 'lote',
           include: [
-            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'unit' }] },
+            { model: db.Material, as: 'material', include: [{ model: db.MaterialUnit, as: 'base_unit' }] },
             { model: db.Supplier, as: 'supplier' },
             { model: db.Location, as: 'location' },
             { model: db.User, as: 'user' },
@@ -923,7 +981,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     const warehouseItems = [];
 
     for (const l of collectedLots.values()) {
-      const unitAbbr = l.material?.unit?.abbreviation || 'kg';
+      const unitAbbr = l.material?.base_unit?.abbreviation || 'kg';
       warehouseItems.push({
         type: 'LOTE_ALMACEN',
         title: `Lote ${l.folio} — ${l.material?.material_code || ''} ${l.material?.name || 'Materia Prima'}`.trim(),
@@ -989,7 +1047,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
 
     for (const ord of collectedOrders.values()) {
       const itemsSummary = (ord.items || []).map((it) => {
-        const u = it.material?.unit?.abbreviation || 'kg';
+        const u = it.material?.base_unit?.abbreviation || 'kg';
         return `${it.material?.name || 'Material'}: Solicitado ${Number(it.requested_amount || 0).toFixed(2)} ${u} / Entregado ${Number(it.delivered_amount || 0).toFixed(2)} ${u} (Lote: ${it.lote?.folio || 'N/D'}${it.child_qr?.qr_code ? ` → QR Hijo: ${it.child_qr.qr_code}` : ''})`;
       });
 
@@ -1017,7 +1075,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
     }
 
     for (const wip of collectedWipSublots.values()) {
-      const u = wip.material?.unit?.abbreviation || 'kg';
+      const u = wip.material?.base_unit?.abbreviation || 'kg';
       odcItems.push({
         type: 'SUBLOTE_WIP',
         title: `Sub-lote WIP en ${wip.area?.name || 'Planta'} — ${wip.material?.name || 'Insumo'}`,
@@ -1375,7 +1433,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
           id: inventoryMaterial.id,
           code: inventoryMaterial.code || inventoryMaterial.material_code || inventoryMaterial.internal_code || null,
           name: inventoryMaterial.name || null,
-          unit: inventoryMaterial.unit?.abbreviation || inventoryMaterial.unit?.name || null,
+          unit: inventoryMaterial.base_unit?.abbreviation || inventoryMaterial.base_unit?.name || null,
         } : null,
         quantity: primaryLote.available_amount,
         initial_amount: primaryLote.initial_amount,
@@ -1419,6 +1477,7 @@ const buildFullQrLookup = async (rawInput, { qrInclude, eventInclude, buildQrRes
 module.exports = {
   buildFullQrLookup,
   computeOperationalRouting,
+  isUnlinkedVirginQrRecord,
   normalizeAreaCode,
   buildLineageCompleteness,
 };

@@ -7,6 +7,7 @@ const db = require('../database/models');
 const warehouseService = require('../modules/warehouse/consumptionOrder.service');
 const extrusionService = require('../modules/extrusion/extrusion.service');
 const telaresService = require('../modules/telares/telares.service');
+const { assertDisposableWriteTarget } = require('./testWriteGuard');
 
 function assert(condition, message) {
   if (!condition) throw new Error(`INTEGRITY ASSERTION FAILED: ${message}`);
@@ -21,11 +22,8 @@ function activeUserFor(roleCode) {
 }
 
 async function testRuleBoundaries() {
-  assert(env.nodeEnv !== 'production', 'no se permiten pruebas de producción');
-  assert(env.db.host === '127.0.0.1' || env.db.host === 'localhost', 'la BD debe ser local');
-  assert(process.env.TELARES_TEST_DATABASE, 'define TELARES_TEST_DATABASE con el nombre exacto de la copia local');
-  assert(env.db.name === process.env.TELARES_TEST_DATABASE, 'DB_NAME no coincide con TELARES_TEST_DATABASE');
-  assert(/test/i.test(env.db.name), 'el nombre de BD debe indicar que es una base de prueba');
+  await assertDisposableWriteTarget(db.sequelize);
+  assert(process.env.TELARES_TEST_DATABASE === env.db.name, 'TELARES_TEST_DATABASE debe coincidir con la base desechable verificada');
 
   for (const route of [null, [], ['GLOBO', 'CORTE'], ['TELARES'], ['TELARES', 'globo', 'GLOBO'], ['TELARES', 'UNKNOWN']]) {
     let rejected = false;

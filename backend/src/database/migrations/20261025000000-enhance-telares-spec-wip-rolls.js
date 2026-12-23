@@ -40,7 +40,7 @@ module.exports = {
         ADD COLUMN IF NOT EXISTS tape_color VARCHAR(80);
     `);
 
-    // 4-7. Asegurar subárea Telares Banda, los 21 Telares, y los Roles/Operadores de Telares sin colisionar IDs ni índices parciales
+    // 4-7. Asegurar subárea Telares Banda, los 21 Telares y sus roles operativos.
     await queryInterface.sequelize.query(`
       DO $$
       DECLARE
@@ -92,7 +92,7 @@ module.exports = {
           ('TEL-07', 'Telar Circular 07', 'LOHIA LSL-6', 'CIRCULAR', 120, 'DISPONIBLE', true, null, 7, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-08', 'Telar Circular 08', 'LOHIA LSL-6', 'CIRCULAR', 120, 'DISPONIBLE', true, null, 8, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-09', 'Telar Circular 09', 'LOHIA LSL-6', 'CIRCULAR', 120, 'DISPONIBLE', true, null, 9, 1800, 0, 0, 0, NOW(), NOW()),
-          ('TEL-10', 'Telar Circular 10', 'STARLINGER FX 6.0', 'CIRCULAR', 130, 'DISPONIBLE', true, null, 10, 1800, 1200, 240, 23, NOW(), NOW()),
+          ('TEL-10', 'Telar Circular 10', 'STARLINGER FX 6.0', 'CIRCULAR', 130, 'DISPONIBLE', true, null, 10, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-11', 'Telar Circular 11', 'STARLINGER FX 6.0', 'CIRCULAR', 130, 'DISPONIBLE', true, null, 11, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-12', 'Telar Circular 12', 'STARLINGER FX 6.0', 'CIRCULAR', 130, 'DISPONIBLE', true, null, 12, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-13', 'Telar Circular 13', 'LOHIA NOVA 6', 'CIRCULAR', 125, 'DISPONIBLE', true, null, 13, 1800, 0, 0, 0, NOW(), NOW()),
@@ -100,8 +100,8 @@ module.exports = {
           ('TEL-15', 'Telar Circular 15', 'LOHIA NOVA 6', 'CIRCULAR', 125, 'DISPONIBLE', true, null, 15, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-16', 'Telar Circular 16', 'LOHIA LSL-8', 'CIRCULAR', 110, 'DISPONIBLE', true, null, 16, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-17', 'Telar Circular 17', 'LOHIA LSL-8', 'CIRCULAR', 110, 'DISPONIBLE', true, null, 17, 1800, 0, 0, 0, NOW(), NOW()),
-          ('TEL-18', 'Telar Banda 18', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 18, 1800, 450, 90, 12, NOW(), NOW()),
-          ('TEL-19', 'Telar Banda 19', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 19, 1800, 600, 120, 15, NOW(), NOW()),
+          ('TEL-18', 'Telar Banda 18', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 18, 1800, 0, 0, 0, NOW(), NOW()),
+          ('TEL-19', 'Telar Banda 19', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 19, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-20', 'Telar Banda 20', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 20, 1800, 0, 0, 0, NOW(), NOW()),
           ('TEL-21', 'Telar Banda 21', 'MÜLLER TELARES BANDA', 'BANDA', 150, 'DISPONIBLE', true, v_banda_subarea_id, 21, 1800, 0, 0, 0, NOW(), NOW())
         ON CONFLICT (code) DO UPDATE SET
@@ -134,30 +134,6 @@ module.exports = {
 
         PERFORM setval('roles_id_seq', (SELECT COALESCE(MAX(id), 1) FROM roles));
 
-        -- Poblar operadores de tejido con números de nómina sin colisionar email ni numero_nomina
-        IF v_op_role_id IS NOT NULL THEN
-          INSERT INTO users (first_name, last_name, email, username, numero_nomina, password_hash, role_id, is_active, must_change_password, created_at, updated_at)
-          SELECT v.first_name, v.last_name, v.email, v.username, v.numero_nomina, v.password_hash, v_op_role_id, true, false, NOW(), NOW()
-          FROM (VALUES
-            ('Carlos', 'Morales', 'cmorales@empresa.com', 'op_tel_1200', '1200', '$2b$10$abcdefghijklmnopqrstuvwxyz123456'),
-            ('Juan Pablo', 'Castillo', 'jcastillo@empresa.com', 'op_tel_1201', '1201', '$2b$10$abcdefghijklmnopqrstuvwxyz123456'),
-            ('Miguel Ángel', 'Ruiz', 'mruiz@empresa.com', 'op_tel_1202', '1202', '$2b$10$abcdefghijklmnopqrstuvwxyz123456'),
-            ('Roberto', 'Méndez', 'rmendez@empresa.com', 'op_tel_1203', '1203', '$2b$10$abcdefghijklmnopqrstuvwxyz123456')
-          ) AS v(first_name, last_name, email, username, numero_nomina, password_hash)
-          WHERE NOT EXISTS (
-            SELECT 1 FROM users u
-            WHERE u.username = v.username OR u.email = v.email OR u.numero_nomina = v.numero_nomina
-          );
-        END IF;
-
-        IF v_sup_role_id IS NOT NULL THEN
-          INSERT INTO users (first_name, last_name, email, username, numero_nomina, password_hash, role_id, is_active, must_change_password, created_at, updated_at)
-          SELECT 'Eduardo', 'Vargas', 'evargas@empresa.com', 'sup_tel_1150', '1150', '$2b$10$abcdefghijklmnopqrstuvwxyz123456', v_sup_role_id, true, false, NOW(), NOW()
-          WHERE NOT EXISTS (
-            SELECT 1 FROM users u
-            WHERE u.username = 'sup_tel_1150' OR u.email = 'evargas@empresa.com' OR u.numero_nomina = '1150'
-          );
-        END IF;
       END $$;
     `);
 

@@ -1,0 +1,142 @@
+\set ON_ERROR_STOP on
+\echo 'TraceFlow local database inventory - READ ONLY; no DDL/DML'
+BEGIN TRANSACTION READ ONLY;
+SELECT current_user AS admin_role, current_database() AS connected_database,
+       inet_server_addr() AS server_address, inet_server_port() AS server_port,
+       version() AS server_version;
+SELECT d.datname, pg_get_userbyid(d.datdba) AS owner,
+       pg_database_size(d.oid) AS size_bytes, d.datallowconn,
+       d.datacl,
+       (SELECT count(*) FROM pg_stat_activity a WHERE a.datname=d.datname) AS active_connections,
+       CASE WHEN r.oid IS NULL THEN NULL ELSE has_database_privilege(r.rolname,d.datname,'CONNECT') END AS runtime_connect,
+       CASE WHEN r.oid IS NULL THEN NULL ELSE has_database_privilege(r.rolname,d.datname,'CREATE') END AS runtime_create,
+       CASE WHEN q.oid IS NULL THEN NULL ELSE has_database_privilege(q.rolname,d.datname,'CONNECT') END AS qa_runtime_connect,
+       CASE WHEN q.oid IS NULL THEN NULL ELSE has_database_privilege(q.rolname,d.datname,'CREATE') END AS qa_runtime_create
+FROM pg_database d
+LEFT JOIN pg_roles r ON r.rolname='traceflow_app_local'
+LEFT JOIN pg_roles q ON q.rolname='traceflow_app_test'
+WHERE d.datname NOT IN ('postgres','template0','template1')
+ORDER BY d.datname;
+SELECT rolname,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolinherit
+FROM pg_roles
+WHERE rolname IN ('traceflow_app_local','traceflow_app_test','traceflow_dev_migrator','traceflow_qa_migrator')
+ORDER BY rolname;
+COMMIT;
+
+\echo 'Per-database schema and migration metadata (admin read-only)'
+\connect sistema_enterprise_codex_test_20261026
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect sistema_enterprise_ext_e2e_20261109
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect sistema_enterprise_extrusion_e2e_20261101
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect sistema_enterprise_extrusion_e2e_current_20261101
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect sistema_enterprise_qa_20261026
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect sistema_enterprise_test_20261026
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect telares_integrity_test
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect traceflow_extrusion_integrity_test
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;
+
+\connect traceflow_migration_audit_20261028
+BEGIN TRANSACTION READ ONLY;
+SELECT current_database() AS database, count(*) FILTER (WHERE c.relkind IN ('r','p')) AS user_tables,
+       count(*) FILTER (WHERE c.relname IN ('areas','subareas','roles','permissions','role_permissions','rankings','material_units','material_families','material_codes','material_types','material_brands','material_locations','suppliers','tags','materials','material_tags','tipos_baja','formulas','formula_ingredients','pti_products','extruders','extrusoras_formulas','silos','looms','production_boms','production_bom_items','laminado_specifications','laminado_specification_materials','globo_specifications','globo_specification_materials')) AS master_tables_present
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT to_regclass('public.sequelize_meta') IS NOT NULL AS has_migration_table \gset
+\if :has_migration_table
+SELECT count(*) AS applied_migrations FROM public.sequelize_meta;
+\else
+\echo 'sequelize_meta absent'
+\endif
+COMMIT;

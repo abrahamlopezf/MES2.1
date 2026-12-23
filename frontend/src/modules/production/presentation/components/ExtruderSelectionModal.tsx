@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { Card, Button, Icon } from '../../../../design-system';
 import { useAuthStore } from '../../../../store/authStore';
 import { isAdminUser } from '../../../../utils/authHelpers';
@@ -8,7 +9,8 @@ const SESSION_KEY = 'extrusion_machine_session';
 const NINE_HOURS_MS = 9 * 60 * 60 * 1000;
 
 export const ExtruderSelectionModal = () => {
-  const { user } = useAuthStore();
+  const { user, logout } = useAuthStore();
+  const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
   const [selectedMachineId, setSelectedMachineId] = useState<number | null>(null);
 
@@ -72,6 +74,11 @@ export const ExtruderSelectionModal = () => {
     window.dispatchEvent(new Event('extruder-session-updated'));
   };
 
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -125,6 +132,14 @@ export const ExtruderSelectionModal = () => {
             onClick={handleConfirm}
           >
             Confirmar Estación
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3 min-h-11 w-full"
+            onClick={handleLogout}
+          >
+            Cerrar sesión y salir
           </Button>
         </div>
       </div>

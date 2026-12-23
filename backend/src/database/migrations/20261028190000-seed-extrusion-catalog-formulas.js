@@ -4,6 +4,10 @@ const { randomUUID } = require('crypto');
 const catalog = require('../seed-data/extrusion-formula-catalog.json');
 const seededRecordsTable = '_20261028190000_seeded_records';
 
+function shouldSkipIndustrialCatalogSeed(rawEnv = process.env) {
+  return rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable';
+}
+
 const softDeleteCatalogs = new Set([
   'material_families',
   'material_codes',
@@ -120,6 +124,7 @@ async function insertIfEmpty(sequelize, table, foreignKey, foreignId, expectedCo
 
 module.exports = {
   async up(queryInterface) {
+    if (shouldSkipIndustrialCatalogSeed()) return;
     const sequelize = queryInterface.sequelize;
     await sequelize.transaction(async (transaction) => {
       await sequelize.query(`
@@ -339,3 +344,5 @@ module.exports = {
     });
   },
 };
+
+Object.defineProperty(module.exports, '__test', { enumerable: false, value: { shouldSkipIndustrialCatalogSeed } });

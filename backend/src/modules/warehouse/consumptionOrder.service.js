@@ -208,6 +208,27 @@ class ConsumptionOrderService {
     return order;
   }
 
+  async getOrdersForUser(query, user) {
+    const { status, area_id } = query;
+    const filters = {};
+    if (status) filters.status = status;
+    if (area_id) filters.requesting_area_id = area_id;
+
+    const roleCode = user?.role?.code || (typeof user?.role === 'string' ? user.role : '');
+    const isGlobalOrWarehouseAdmin = ['SUPERADMIN', 'ADMIN_GRAL', 'ADMIN_GENERAL', 'ADMIN', 'ADMIN_ALM', 'ADMIN_ALMACEN'].includes(roleCode);
+    const userAreaId = user?.areaId || user?.area_id || user?.role?.area_id || user?.role?.area?.id;
+
+    if (!isGlobalOrWarehouseAdmin) {
+      const orConditions = [{ requested_by: user.id }];
+      if (userAreaId) {
+        orConditions.push({ requesting_area_id: userAreaId });
+      }
+      filters[Op.or] = orConditions;
+    }
+
+    return this.getOrders(filters);
+  }
+
   async getOrders(filters = {}) {
     return ConsumptionOrder.findAll({
       where: filters,
@@ -681,7 +702,7 @@ class ConsumptionOrderService {
       consumption_order_id: order.id,
       consumption_order_item_id: itemToFulfill.id,
       cost_treatment: isRawMaterial ? 'WIP_TRANSFER' : 'DIRECT_EXPENSE',
-    }, { transaction });
+    }, { transaction, returning: false });
 
     // 2. Manejo de Trazabilidad y WIP (QRs Hijos para Materia Prima a WIP vs Consumibles a Gasto Operativo)
     let activeChildQrId = itemToFulfill.child_qr_id;

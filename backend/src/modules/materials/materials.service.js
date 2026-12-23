@@ -465,38 +465,35 @@ const updateMaterial = async ({ id, payload, currentUser }) => {
 };
 
 const deactivateMaterial = async ({ id, action = 'deactivate', reason = 'Sin justificación', currentUser }) => {
+  const requestedDelete = action === 'delete';
   const material = await Material.findByPk(id);
 
   if (!material) {
     throwHttpError('Material no encontrado.', 404);
   }
 
-  if (action === 'delete') {
-    if (typeof material.destroy === 'function') {
-      await material.destroy();
-    } else {
-      material.deleted_at = new Date();
-      material.is_active = false;
-      await material.save();
-    }
-  } else {
-    material.is_active = false;
-    material.updated_by = currentUser?.id || null;
-    await material.save();
-  }
+  // Materiales forman parte de fórmulas, existencias, movimientos y genealogías.
+  // La ruta materials.delete conserva su identidad histórica y solo los desactiva.
+  material.is_active = false;
+  material.updated_by = currentUser?.id || null;
+  await material.save();
 
   if (db.AuditLog && currentUser) {
     await db.AuditLog.create({
       user_id: currentUser.id,
-      action_type: action === 'delete' ? 'SOFT_DELETE' : 'DEACTIVATE',
+      action_type: 'DEACTIVATE',
       table_name: Material.tableName || Material.name,
       record_id: material.id,
       details: { reason, code: material.code, name: material.name }
     });
   }
 
-  if (action === 'delete') {
-    return { success: true, message: 'Material eliminado lógicamente.' };
+  if (requestedDelete) {
+    return {
+      success: true,
+      message: 'Material desactivado y conservado para trazabilidad.',
+      material: { id: material.id, uuid: material.uuid, internal_code: material.internal_code, is_active: false },
+    };
   }
 
   return getMaterialById({ id, currentUser });

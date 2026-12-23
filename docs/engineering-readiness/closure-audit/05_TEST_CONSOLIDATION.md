@@ -1,5 +1,7 @@
 # CONSOLIDACIÓN MAESTRA DE PRUEBAS AUTOMATIZADAS Y SCRIPTS EXPERIMENTALES (FASE E)
 
+> **AVISO DE SEGURIDAD (2026-12-04):** Los pasos de esta consolidación son históricos. No ejecutar scripts que creen bases fechadas, usen el puerto 5433 o copien datos/usuarios directamente desde DEV. Toda prueba con escrituras requiere el perfil exacto `sistema_enterprise_test_disposable` verificado por `dbGuard.js`; consultar `.agents/AGENTS.md`. Se conserva el contenido para trazabilidad.
+
 **Proyecto:** TraceFlow MES — INTERPLAS México  
 **Fecha de Consolidación:** 2026-11-25  
 **Ubicaciones Oficiales:** `docs/engineering-readiness/TESTS_CONSOLIDATED.md` y `docs/engineering-readiness/closure-audit/05_TEST_CONSOLIDATION.md`

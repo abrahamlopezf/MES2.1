@@ -3,7 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const AuthorizationService = require('../src/shared/security/authorization.service');
-const { getAreaRoleOptions } = require('../src/modules/roles/roles.service');
+const { Op } = require('sequelize');
+const { getAreaRoleOptions, getRolesWhereForActor } = require('../src/modules/roles/roles.service');
+const { User } = require('../src/database/models');
+const { buildScopeWhereClause, getResponsibility, getUsers } = require('../src/modules/users/users.service');
 
 const role = (code, area_id, level = 10, extra = {}) => ({ code, area_id, subarea_id: null, level, ...extra });
 
@@ -25,6 +28,22 @@ test('area admins cannot manage users or assign roles outside their area or elev
   assert.equal(AuthorizationService.canManageUser(telaresAdmin, role('ADMIN_TELARES', 3)), false);
   assert.equal(AuthorizationService.canAssignRole(telaresAdmin, role('ADMIN_GENERAL', null, 90)), false);
   assert.equal(AuthorizationService.canAssignRole(telaresAdmin, role('SUPERVISOR_TELARES', 4)), false);
+});
+
+test('extrusion admin can see legacy supervisor roles with a missing area_id, but not other areas', () => {
+  const extrusionAdmin = role('ADMIN_EXTRUSION', 2, 10);
+  const legacySupervisor = role('SUPERVISOR_DE_EXTRUSION', null, 50);
+  const otherAreaOperator = role('OPERADOR_TELARES', null, 10);
+
+  assert.equal(AuthorizationService.canViewUser(extrusionAdmin, legacySupervisor), true);
+  assert.equal(AuthorizationService.canViewUser(extrusionAdmin, otherAreaOperator), false);
+
+  const scope = buildScopeWhereClause(extrusionAdmin);
+  assert.equal(scope[Op.or][0]['$role.area_id$'], 2);
+  assert.equal(scope[Op.or][1][Op.and][0]['$role.area_id$'], null);
+  assert.deepEqual(scope[Op.or][1][Op.and][1]['$role.code$'][Op.in], [
+    'ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION', 'OPERADOR_EXTRUSION',
+  ]);
 });
 
 test('all supervisor roles are denied user administration even if their legacy hierarchy would allow it', () => {
@@ -74,4 +93,82 @@ test('laminado and globo admins receive only their area operational role options
   const globoAdmin = role('ADMIN_GLOBO', 5);
   assert.equal(AuthorizationService.canAssignRole(globoAdmin, role('SUPERVISOR_GLOBO', 5)), true);
   assert.equal(AuthorizationService.canAssignRole(globoAdmin, role('OPERADOR_LAMINADO', 4)), false);
+});
+
+test('area role selector ignores inconsistent legacy levels but stays allowlisted to its area', () => {
+  const where = getRolesWhereForActor({
+    role: { code: 'ADMIN_EXTRUSION', area_id: 2, subarea_id: null, level: 10 },
+  });
+
+  assert.equal(where.level, undefined);
+  assert.deepEqual(where.code[Op.in], ['SUPERVISOR_EXTRUSION', 'OPERADOR_EXTRUSION']);
+  assert.equal(where[Op.and][0][Op.or].some((scope) => scope.area_id === 2), true);
+  assert.equal(where[Op.and][0][Op.or].some((scope) => scope.area_id === null), true);
+  assert.equal(where.code[Op.in].includes('ADMIN_EXTRUSION'), false);
+  assert.equal(where.code[Op.in].includes('SUPERADMIN'), false);
+});
+
+test('area administrators use the associated area identity when database IDs differ from legacy IDs', () => {
+  const profiles = [
+    { code: 'ADMIN_ALM', areaId: 4, areaCode: 'ALMACEN', target: 'WAREHOUSEMAN' },
+    { code: 'ADMIN_EXT', areaId: 1, areaCode: 'EXTRUSION', target: 'OPERADOR_EXTRUSION' },
+    { code: 'ADMIN_TELARES', areaId: 2, areaCode: 'TELARES', target: 'OPERADOR_TELARES' },
+  ];
+
+  for (const profile of profiles) {
+    const area = { id: profile.areaId, code: profile.areaCode };
+    const actor = role(profile.code, profile.areaId, 10, { area });
+    const allowedTarget = role(profile.target, profile.areaId, 1, { area });
+    const otherArea = profile.areaCode === 'TELARES'
+      ? { id: 1, code: 'EXTRUSION', target: 'OPERADOR_EXTRUSION' }
+      : { id: 2, code: 'TELARES', target: 'OPERADOR_TELARES' };
+    const otherAreaTarget = role(otherArea.target, otherArea.id, 1, { area: otherArea });
+
+    assert.equal(AuthorizationService.canAdministerUsers({ role: actor }), true, profile.code);
+    assert.equal(AuthorizationService.canViewUser(actor, allowedTarget), true, profile.code);
+    assert.equal(AuthorizationService.canManageUser(actor, allowedTarget), true, profile.code);
+    assert.equal(AuthorizationService.canAssignRole(actor, allowedTarget), true, profile.code);
+    assert.equal(AuthorizationService.canManageUser(actor, otherAreaTarget), false, profile.code);
+    assert.equal(AuthorizationService.canAssignRole(actor, role('SUPERADMIN', null, 99)), false, profile.code);
+
+    const scope = buildScopeWhereClause(actor);
+    assert.equal(scope[Op.or][0]['$role.area_id$'], profile.areaId, profile.code);
+    assert.equal(scope[Op.or][1][Op.and][1]['$role.code$'][Op.in].includes(profile.target), true, profile.code);
+  }
+});
+
+test('area responsibility protection resolves by associated area and fails closed on mismatch', () => {
+  assert.deepEqual(
+    getResponsibility(role('ADMIN_ALM', 4, 10, { area: { id: 4, code: 'ALMACEN' } })),
+    { areaCode: 'ALMACEN', kind: 'ADMIN', areaId: 4, misconfigured: false },
+  );
+  assert.deepEqual(
+    getResponsibility(role('SUPERVISOR_EXTRUSION', 1, 20, { area: { id: 1, code: 'EXTRUSION' } })),
+    { areaCode: 'EXTRUSION', kind: 'SUPERVISOR', areaId: 1, misconfigured: false },
+  );
+  assert.deepEqual(
+    getResponsibility(role('ADMIN_ALM', 1, 10, { area: { id: 1, code: 'EXTRUSION' } })),
+    { areaCode: 'ALMACEN', kind: 'ADMIN', areaId: 1, misconfigured: true },
+  );
+});
+
+test('user listing returns only the requesting area when live area IDs are non-sequential', async () => {
+  const originalFindAll = User.findAll;
+  const warehouse = { id: 4, code: 'ALMACEN', name: 'Almacén', is_active: true };
+  const telares = { id: 2, code: 'TELARES', name: 'Telares', is_active: true };
+  const actorRole = role('ADMIN_ALM', 4, 10, { area: warehouse });
+  User.findAll = async (options) => {
+    assert.equal(options.where[Op.or][0]['$role.area_id$'], 4);
+    return [
+      { id: 101, first_name: 'QA', last_name: 'Almacen', username: 'qa-warehouse', is_active: true, role: role('WAREHOUSEMAN', 4, 1, { area: warehouse }) },
+      { id: 102, first_name: 'QA', last_name: 'Telares', username: 'qa-telares', is_active: true, role: role('OPERADOR_TELARES', 2, 1, { area: telares }) },
+    ];
+  };
+
+  try {
+    const users = await getUsers({ role: actorRole });
+    assert.deepEqual(users.map((user) => user.username), ['qa-warehouse']);
+  } finally {
+    User.findAll = originalFindAll;
+  }
 });
