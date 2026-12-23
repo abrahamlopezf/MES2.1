@@ -1,7 +1,9 @@
 'use strict';
 
 function shouldSkipIndustrialPtiCatalogReconciliation(rawEnv = process.env) {
-  return rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable';
+  // Clean production installs load authorized Master Data via masterDataInitializationRunner, not legacy seed migrations.
+  return rawEnv.APP_ENV === 'production'
+    || (rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable');
 }
 
 const catalog = [
