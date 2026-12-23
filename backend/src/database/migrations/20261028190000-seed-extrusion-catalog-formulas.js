@@ -5,7 +5,9 @@ const catalog = require('../seed-data/extrusion-formula-catalog.json');
 const seededRecordsTable = '_20261028190000_seeded_records';
 
 function shouldSkipIndustrialCatalogSeed(rawEnv = process.env) {
-  return rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable';
+  // Clean production installs load authorized Master Data via masterDataInitializationRunner, not legacy seed migrations.
+  return rawEnv.APP_ENV === 'production'
+    || (rawEnv.APP_ENV === 'test' && rawEnv.DB_TEST_PROFILE === 'industrial-disposable');
 }
 
 const softDeleteCatalogs = new Set([
