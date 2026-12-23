@@ -114,7 +114,12 @@ class TelaresService {
     const outputUnit = String(bom.expected_output_unit || 'ROLLO').toUpperCase();
     const outputMultiplier = standardMeters > 0 ? (meters / standardMeters) * expectedOutputs : null;
 
-    return (bom.items || []).map((item) => {
+    const bomItems = bom.items || [];
+    const positiveRatioTotal = bomItems.every((i) => Number(i.ratio_percentage || 0) > 0)
+      ? bomItems.reduce((sum, i) => sum + Number(i.ratio_percentage), 0)
+      : 0;
+
+    return bomItems.map((item) => {
       const requiredQuantity = Number(item.required_quantity || 0);
       const unit = String(item.required_unit || 'KG').toUpperCase();
       const perMeter = Number(item.consumption_per_meter || 0);
@@ -144,11 +149,22 @@ class TelaresService {
         else if (unit === 'PIEZAS') requiredSpools = requiredQuantity * outputMultiplier;
       } else {
         const gramsPerMeter = Number(item.consumption_g_per_m || 0);
-        const consumptionGramsPerMeter = gramsPerMeter;
-        if (consumptionGramsPerMeter <= 0) {
-          throw Object.assign(new Error(`La ficha ${bom.code} no tiene consumo configurado para ${item.ptiProduct?.code || `PTI ${item.pti_product_id}`}.`), { statusCode: 409, code: 'BOM_PTI_CONSUMPTION_REQUIRED' });
+        if (gramsPerMeter > 0) {
+          requiredKg = (gramsPerMeter * meters) / 1000;
+        } else {
+          // Fallback sin consumo g/m fijo: usar peso neto real capturado o fórmula oficial de tela (33.9 * oz).
+          const reportedWeightKg = Number(plannedWeightKg || 0);
+          const basisWeightKg = reportedWeightKg > 0
+            ? reportedWeightKg
+            : (estimateBomFabricWeightKg(bom, meters) || 0);
+          if (basisWeightKg <= 0) {
+            throw Object.assign(new Error(`La ficha ${bom.code} no tiene consumo configurado para ${item.ptiProduct?.code || `PTI ${item.pti_product_id}`}.`), { statusCode: 409, code: 'BOM_PTI_CONSUMPTION_REQUIRED' });
+          }
+          const share = positiveRatioTotal > 0
+            ? Number(item.ratio_percentage) / positiveRatioTotal
+            : 1 / bomItems.length;
+          requiredKg = Number((basisWeightKg * share).toFixed(6));
         }
-        requiredKg = (consumptionGramsPerMeter * meters) / 1000;
       }
       return { item, requiredKg, requiredSpools, outputMultiplier };
     });
@@ -893,33 +909,47 @@ class TelaresService {
         }
       }
 
+      if (!rack.weighed_at || Number(rack.weighed_quantity_spools) !== availableInRack
+        || !(Number(rack.weighed_material_net_weight_kg) > 0)) {
+        throw Object.assign(new Error(`Pesa el rack ${rack.rack_code} con sus ${availableInRack} carretes actuales antes de consumirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHING_REQUIRED' });
+      }
       const profile = resolvePtiWeightProfile({
         unitWeightKg: ptiProduct.unit_weight_kg,
         emptySpoolWeightKg: ptiProduct.empty_spool_weight_kg,
         unitWeightIncludesSpoolTare: ptiProduct.unit_weight_includes_spool_tare,
       });
-      if (!profile.configured) {
-        throw Object.assign(new Error(`El PTI ${ptiProduct.code} no tiene un perfil de peso confirmado. Configura el promedio y su base antes de transferirlo a Telares.`), { statusCode: 409, code: 'PTI_WEIGHT_PROFILE_REQUIRED' });
-      }
-      if (!rack.weighed_at || Number(rack.weighed_quantity_spools) !== availableInRack
-        || !(Number(rack.weighed_material_net_weight_kg) > 0)) {
-        throw Object.assign(new Error(`Pesa el rack ${rack.rack_code} con sus ${availableInRack} carretes actuales antes de consumirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHING_REQUIRED' });
-      }
-      const unitWeight = profile.netUnitWeightKg;
-      const addedWeightKg = calculateSpoolNetWeightKg({ spools, profile });
       const measuredNetWeightKg = Number(rack.weighed_material_net_weight_kg);
-      if (addedWeightKg > measuredNetWeightKg) {
-        throw Object.assign(new Error(`La cantidad solicitada supera el peso neto medido del rack ${rack.rack_code}. Solicita conciliación autorizada antes de transferirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
-      }
-      if (spools === availableInRack && Number(measuredNetWeightKg.toFixed(3)) !== Number(addedWeightKg.toFixed(3))) {
-        throw Object.assign(new Error(`El peso medido del rack ${rack.rack_code} difiere del peso calculado para sus carretes. No se ajustó el saldo; requiere conciliación autorizada.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
+      let unitWeight;
+      let addedWeightKg;
+      let weightSource;
+      if (profile.configured) {
+        unitWeight = profile.netUnitWeightKg;
+        addedWeightKg = calculateSpoolNetWeightKg({ spools, profile });
+        weightSource = 'ESTIMADO_ESTANDAR';
+        if (addedWeightKg > measuredNetWeightKg) {
+          throw Object.assign(new Error(`La cantidad solicitada supera el peso neto medido del rack ${rack.rack_code}. Solicita conciliación autorizada antes de transferirlo.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
+        }
+        if (spools === availableInRack && Number(measuredNetWeightKg.toFixed(3)) !== Number(addedWeightKg.toFixed(3))) {
+          throw Object.assign(new Error(`El peso medido del rack ${rack.rack_code} difiere del peso calculado para sus carretes. No se ajustó el saldo; requiere conciliación autorizada.`), { statusCode: 409, code: 'PTI_RACK_WEIGHT_RECONCILIATION_REQUIRED' });
+        }
+      } else {
+        // Sin peso estándar por bobina: usar el peso neto real de báscula del rack prorrateado por carrete.
+        unitWeight = Number((measuredNetWeightKg / availableInRack).toFixed(6));
+        addedWeightKg = spools === availableInRack
+          ? Number(measuredNetWeightKg.toFixed(3))
+          : Number((unitWeight * spools).toFixed(3));
+        weightSource = 'BASCULA_RACK';
       }
       const creelCapacityAvailable = Math.max(0, remainingCreelCapacity);
       const { creelSpools, floorSpools } = splitSpoolsByDestination({
         requestedSpools: spools,
         freeCreelSpools: creelCapacityAvailable,
       });
-      const creelWeightKg = creelSpools > 0 ? calculateSpoolNetWeightKg({ spools: creelSpools, profile }) : 0;
+      const creelWeightKg = creelSpools > 0
+        ? (profile.configured
+          ? calculateSpoolNetWeightKg({ spools: creelSpools, profile })
+          : (creelSpools === availableInRack ? Number(measuredNetWeightKg.toFixed(3)) : Number((unitWeight * creelSpools).toFixed(3))))
+        : 0;
       const newRackBalance = Number((availableInRack - spools).toFixed(3));
 
       const sourceProductionEntry = await ExtrusionProductionEntry.findOne({
@@ -938,14 +968,14 @@ class TelaresService {
         denier_snapshot: ptiProduct.denier || null,
         tape_width_mm_snapshot: ptiProduct.tape_width_mm || null,
         unit_weight_kg: unitWeight,
-        catalog_unit_weight_kg_snapshot: profile.averageUnitWeightKg,
-        empty_spool_weight_kg_snapshot: profile.emptySpoolWeightKg,
-        unit_weight_includes_spool_tare_snapshot: profile.unitWeightIncludesSpoolTare,
+        catalog_unit_weight_kg_snapshot: profile.configured ? profile.averageUnitWeightKg : null,
+        empty_spool_weight_kg_snapshot: profile.configured ? profile.emptySpoolWeightKg : null,
+        unit_weight_includes_spool_tare_snapshot: profile.configured ? profile.unitWeightIncludesSpoolTare : null,
         source_weighed_gross_weight_kg_snapshot: Number(rack.weighed_gross_weight_kg),
         source_weighed_material_net_weight_kg_snapshot: Number(rack.weighed_material_net_weight_kg),
         source_weighed_quantity_spools_snapshot: Number(rack.weighed_quantity_spools),
         source_weighed_at_snapshot: rack.weighed_at,
-        weight_source: 'ESTIMADO_ESTANDAR',
+        weight_source: weightSource,
         unit_cost_per_kg: rack.unit_cost_per_kg == null ? null : Number(rack.unit_cost_per_kg),
         received_by: operator_id || null,
         received_at: new Date(),
