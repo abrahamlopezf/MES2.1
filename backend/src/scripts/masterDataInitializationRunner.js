@@ -117,6 +117,12 @@ async function queryCount(sequelize, table, transaction) {
 
 function createSequelizeAdapter(sequelize) {
   const bindQuery = (sql, bind, transaction) => sequelize.query(sql, { bind, transaction, type: QueryTypes.SELECT });
+  const jsonColumns = new Set();
+  const serializeValue = (table, column, value) => (
+    jsonColumns.has(`${table}.${column}`) && value !== null && value !== undefined
+      ? JSON.stringify(value)
+      : value
+  );
   return {
     transaction: (fn, options) => sequelize.transaction(options, fn),
     async lock(transaction) {
@@ -169,12 +175,15 @@ function createSequelizeAdapter(sequelize) {
       };
     },
     async schema(transaction) {
-      const rows = await sequelize.query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public'`, { transaction, type: QueryTypes.SELECT });
+      const rows = await sequelize.query(`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema='public'`, { transaction, type: QueryTypes.SELECT });
       const columns = new Map();
       for (const row of rows) {
         const set = columns.get(row.table_name) || new Set();
         set.add(row.column_name);
         columns.set(row.table_name, set);
+        if (row.data_type === 'json' || row.data_type === 'jsonb') {
+          jsonColumns.add(`${row.table_name}.${row.column_name}`);
+        }
       }
       const foreignKeys = await sequelize.query(`
         SELECT source.relname AS source_table, source_column.attname AS source_column,
@@ -242,7 +251,7 @@ function createSequelizeAdapter(sequelize) {
         throw error('MASTER_DATA_ROW_COLUMN_REJECTED', `La fila ${table} tiene columnas fuera del contrato exportable.`);
       }
       const params = columns.map((_, index) => `$${index + 1}`).join(',');
-      const rows = await bindQuery(`INSERT INTO public.${quote(table)} (${columns.map(quote).join(',')}) VALUES (${params}) RETURNING "id"`, columns.map((column) => values[column]), transaction);
+      const rows = await bindQuery(`INSERT INTO public.${quote(table)} (${columns.map(quote).join(',')}) VALUES (${params}) RETURNING "id"`, columns.map((column) => serializeValue(table, column, values[column])), transaction);
       if (!Number.isInteger(Number(rows[0]?.id)) || Number(rows[0].id) <= 0) throw error('MASTER_DATA_TARGET_ID_MISSING', `No se generó ID destino para ${table}.`);
       return Number(rows[0].id);
     },
@@ -250,7 +259,7 @@ function createSequelizeAdapter(sequelize) {
       const columns = Object.keys(values);
       if (columns.some((column) => !SAFE_TABLES[table]?.includes(column) || column === 'id')) throw error('MASTER_DATA_ROW_COLUMN_REJECTED', `La relación diferida de ${table} viola el contrato.`);
       const assignments = columns.map((column, index) => `${quote(column)}=$${index + 1}`).join(',');
-      await bindQuery(`UPDATE public.${quote(table)} SET ${assignments} WHERE "id"=$${columns.length + 1}`, [...columns.map((column) => values[column]), targetId], transaction);
+      await bindQuery(`UPDATE public.${quote(table)} SET ${assignments} WHERE "id"=$${columns.length + 1}`, [...columns.map((column) => serializeValue(table, column, values[column])), targetId], transaction);
     },
     async insertMapping(sourceHash, table, key, targetId, transaction) {
       await bindQuery('INSERT INTO public.master_data_initialization_mappings (source_sha256,source_table,source_key,target_id) VALUES ($1,$2,$3,$4)', [sourceHash, table, key, targetId], transaction);
