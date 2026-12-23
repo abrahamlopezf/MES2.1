@@ -9,6 +9,7 @@ const { runMasterDataInitialization, buildLoadPlan, validateTargetIdentity } = r
 const expectedTarget = {
   database: 'traceflow_prod', username: 'traceflow_master_data_import', owner: 'traceflow_owner',
   configuredHost: 'db.example.invalid', port: 5432, instanceId: 'a1b2c3d4-e5f6-4789-8123-abcdef012345',
+  projectId: 'calm-butterfly-07615137', identityDatabase: 'traceflow_prod',
 };
 
 function sourceExport() {
@@ -59,7 +60,7 @@ function fakeAdapter({ failOnTable = null, priorBatch = null } = {}) {
       catch (error) { calls.rolledBack = true; throw error; }
     },
     async lock() {},
-    async identity() { return { ...expectedTarget, serverAddress: '192.0.2.8', ssl: true, isSuperuser: false, canCreateDatabase: false, canCreateRole: false }; },
+    async identity() { return { ...expectedTarget, serverAddress: '192.0.2.8', identityRowCount: 1, identityWritableByUser: false, ssl: true, isSuperuser: false, canCreateDatabase: false, canCreateRole: false }; },
     async schema() { return columns; },
     async batch() { return priorBatch; },
     async mappingCount() { return Object.fromEntries(IMPORT_ORDER.map((table) => [table, sourceExport().snapshot.masterData[table].length])); },
@@ -103,12 +104,14 @@ test('buildLoadPlan rejects missing source primary keys and non-id foreign-key c
 });
 
 test('target identity fails closed for wrong database, owner, role, TLS, instance, or privileged role', () => {
-  const valid = { ...expectedTarget, ssl: true, isSuperuser: false, canCreateDatabase: false, canCreateRole: false };
+  const valid = { ...expectedTarget, identityRowCount: 1, identityWritableByUser: false, ssl: true, isSuperuser: false, canCreateDatabase: false, canCreateRole: false };
   assert.equal(validateTargetIdentity(valid, expectedTarget).database, expectedTarget.database);
   for (const change of [
-    { database: 'other' }, { owner: 'other' }, { username: expectedTarget.owner },
+    { database: 'other' }, { owner: 'other' }, { username: expectedTarget.owner }, { identityDatabase: 'other' },
     { ssl: false }, { instanceId: '00000000-0000-4000-8000-000000000000' }, { isSuperuser: true },
   ]) assert.throws(() => validateTargetIdentity({ ...valid, ...change }, expectedTarget), (error) => error.code === 'MASTER_DATA_TARGET_IDENTITY_REJECTED');
+  assert.throws(() => validateTargetIdentity({ ...valid, identityRowCount: 0 }, expectedTarget), (error) => error.code === 'MASTER_DATA_TARGET_IDENTITY_REJECTED');
+  assert.throws(() => validateTargetIdentity({ ...valid, identityWritableByUser: true }, expectedTarget), (error) => error.code === 'MASTER_DATA_TARGET_IDENTITY_REJECTED');
 });
 
 test('Neon client TLS verification remains valid when the proxy terminates TLS before PostgreSQL', async () => {
@@ -127,6 +130,10 @@ test('Neon client TLS verification remains valid when the proxy terminates TLS b
         can_create_database: false,
         can_create_role: false,
         instance_id: expectedTarget.instanceId,
+        project_id: expectedTarget.projectId,
+        identity_database: expectedTarget.database,
+        identity_row_count: 1,
+        identity_writable_by_user: false,
         server_side_ssl: false,
       }];
     },

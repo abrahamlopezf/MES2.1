@@ -31,10 +31,11 @@ function sourceKey(table, row, primaryKeys) {
 }
 
 function validateTargetIdentity(identity, expected) {
-  const fields = ['database', 'username', 'owner', 'configuredHost', 'port', 'instanceId'];
+  const fields = ['database', 'username', 'owner', 'configuredHost', 'port', 'instanceId', 'projectId', 'identityDatabase'];
   const mismatches = fields.filter((field) => String(identity?.[field] ?? '') !== String(expected?.[field] ?? ''));
-  if (mismatches.length || identity?.ssl !== true || identity?.isSuperuser || identity?.canCreateDatabase || identity?.canCreateRole || identity?.username === identity?.owner) {
-    throw error('MASTER_DATA_TARGET_IDENTITY_REJECTED', `Destino rechazado: no coincide la identidad efectiva (${[...mismatches, ...(identity?.ssl === true ? [] : ['ssl']), ...(identity?.isSuperuser ? ['superuser'] : []), ...(identity?.canCreateDatabase ? ['createdb'] : []), ...(identity?.canCreateRole ? ['createrole'] : []), ...(identity?.username === identity?.owner ? ['owner-role'] : [])].join(', ')}).`);
+  if (mismatches.length || identity?.ssl !== true || identity?.isSuperuser || identity?.canCreateDatabase || identity?.canCreateRole || identity?.username === identity?.owner ||
+      identity?.identityRowCount !== 1 || identity?.identityWritableByUser !== false) {
+    throw error('MASTER_DATA_TARGET_IDENTITY_REJECTED', `Destino rechazado: no coincide la identidad efectiva (${[...mismatches, ...(identity?.ssl === true ? [] : ['ssl']), ...(identity?.isSuperuser ? ['superuser'] : []), ...(identity?.canCreateDatabase ? ['createdb'] : []), ...(identity?.canCreateRole ? ['createrole'] : []), ...(identity?.username === identity?.owner ? ['owner-role'] : []), ...(identity?.identityRowCount === 1 ? [] : ['persistent-identity-row']), ...(identity?.identityWritableByUser === false ? [] : ['persistent-identity-acl'])].join(', ')}).`);
   }
   return {
     database: identity.database,
@@ -44,6 +45,8 @@ function validateTargetIdentity(identity, expected) {
     serverAddress: identity.serverAddress,
     port: Number(identity.port),
     instanceId: identity.instanceId,
+    projectId: identity.projectId,
+    identityDatabase: identity.identityDatabase,
     ssl: identity.ssl,
   };
 }
@@ -124,7 +127,14 @@ function createSequelizeAdapter(sequelize) {
           inet_server_addr()::text AS server_address, inet_server_port() AS port,
           pg_get_userbyid(d.datdba) AS owner, r.rolsuper AS is_superuser,
           r.rolcreatedb AS can_create_database, r.rolcreaterole AS can_create_role,
-          current_setting('traceflow.instance_id', true) AS instance_id,
+          (SELECT instance_id::text FROM public.traceflow_instance_identity WHERE singleton_id = 1) AS instance_id,
+          (SELECT project_id FROM public.traceflow_instance_identity WHERE singleton_id = 1) AS project_id,
+          (SELECT database_name FROM public.traceflow_instance_identity WHERE singleton_id = 1) AS identity_database,
+          (SELECT COUNT(*)::int FROM public.traceflow_instance_identity) AS identity_row_count,
+          NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'INSERT') AND
+            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'UPDATE') AND
+            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'DELETE') AND
+            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'TRUNCATE') AS identity_writable_by_user,
           (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS server_side_ssl
         FROM pg_database d JOIN pg_roles r ON r.rolname = current_user
         WHERE d.datname = current_database()
@@ -139,6 +149,10 @@ function createSequelizeAdapter(sequelize) {
         canCreateDatabase: rows[0]?.can_create_database === true,
         canCreateRole: rows[0]?.can_create_role === true,
         instanceId: rows[0]?.instance_id,
+        projectId: rows[0]?.project_id,
+        identityDatabase: rows[0]?.identity_database,
+        identityRowCount: Number(rows[0]?.identity_row_count || 0),
+        identityWritableByUser: rows[0]?.identity_writable_by_user === true,
         configuredHost: sequelize.config?.host,
         ssl: clientTlsVerified,
         serverSideSsl: rows[0]?.server_side_ssl === true,
@@ -400,7 +414,9 @@ async function main(argv = process.argv.slice(2)) {
     port: Number(process.env.MASTER_DATA_TARGET_PORT || expectedRemote.port),
     username: expectedUsername,
     owner: String(process.env.MASTER_DATA_TARGET_OWNER || ''),
-    instanceId: String(process.env.MASTER_DATA_TARGET_INSTANCE_ID || ''),
+    instanceId: String(process.env.MASTER_DATA_TARGET_INSTANCE_ID || process.env.TRACEFLOW_INSTANCE_ID || ''),
+    projectId: String(process.env.MASTER_DATA_TARGET_PROJECT_ID || process.env.TRACEFLOW_PROJECT_ID || ''),
+    identityDatabase: String(process.env.MASTER_DATA_TARGET_DATABASE || expectedRemote.database),
   };
   if (!requiredTarget.owner || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requiredTarget.instanceId)) {
     throw error('MASTER_DATA_TARGET_ATTESTATION_REQUIRED', 'Falta el owner o el instance_id autorizado del destino; se detuvo antes de conectar.');

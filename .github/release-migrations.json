@@ -180,7 +180,8 @@
     "20261207100000-reconcile-extrusion-supervisor-permissions.js",
     "20261210120000-add-pti-weight-profile-and-floor-wip.js",
     "20261212180000-initialize-extrusion-admin-user-permissions.js",
-    "20261219130000-create-master-data-initialization-ledger.js"
+    "20261219130000-create-master-data-initialization-ledger.js",
+    "20261222100000-create-protected-instance-identity.js"
   ],
   "postLoad": [
     "20261219090000-grant-admin-alm-catalog-permissions.js"
