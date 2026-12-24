@@ -66,6 +66,8 @@ import GloboWipPage from '../modules/globo/pages/GloboWipPage';
 import LaminadoCatalogPage from '../modules/laminado/pages/LaminadoCatalogPage';
 import LaminadoWipPage from '../modules/laminado/pages/LaminadoWipPage';
 import CorteLaminadoOrdersPage from '../modules/corte/pages/CorteLaminadoOrdersPage';
+import CorteCatalogsPage from '../modules/corte/pages/CorteCatalogsPage';
+import CorteStationPage from '../modules/corte/pages/CorteStationPage';
 
 // Warehouse
 import { ReceptionProvider } from '../modules/reception/ReceptionProvider';
@@ -458,6 +460,14 @@ export const router = createBrowserRouter([
           {
             path: '/corte/laminado-orders',
             element: <CorteRoute><CorteLaminadoOrdersPage /></CorteRoute>
+          },
+          {
+            path: '/corte/catalogos',
+            element: <CorteRoute><CorteCatalogsPage /></CorteRoute>
+          },
+          {
+            path: '/corte/estacion',
+            element: <CorteRoute><CorteStationPage /></CorteRoute>
           },
           {
             path: '/viajero',

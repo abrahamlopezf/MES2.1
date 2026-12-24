@@ -141,7 +141,10 @@ const menuGroups = [
     allowedRoles: ["ADMIN_CORTE", "SUPERVISOR_CORTE", "OPERADOR_CORTE"],
     isGroup: true,
     children: [
-      { label: "Solicitudes a Laminado", path: "/corte/laminado-orders", icon: "assignment", permission: "" }
+      { label: "Estación de Corte (QR)", path: "/corte/estacion", icon: "content_cut", permission: "" },
+      { label: "Solicitudes a Laminado / Liner", path: "/corte/laminado-orders", icon: "assignment", permission: "" },
+      { label: "Catálogos (Piezas y BigBag)", path: "/corte/catalogos", icon: "menu_book", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_CORTE", "SUPERVISOR_CORTE"] },
+      { label: "Solicitud de QRs", path: "/identity/requests", icon: "qr_code_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_CORTE", "SUPERVISOR_CORTE", "OPERADOR_CORTE"] }
     ]
   },
   {

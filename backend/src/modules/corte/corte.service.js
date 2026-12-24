@@ -18,8 +18,149 @@ const {
 const ACTIVE_RESERVATION_STATES = ['REQUESTED', 'PICKED', 'AWAITING_DISPATCH', 'IN_TRANSIT'];
 const ACTIVE_PROCESS_ORDER_STATES = ['REQUESTED', 'PARTIALLY_PICKED', 'PICKED', 'IN_PROCESS', 'AWAITING_DISPATCH', 'IN_TRANSIT'];
 const PENDING_CUT_PICKUP_STATES = ['REQUESTED', 'PARTIALLY_PICKED'];
+const SALE_BLOCKED_STATUSES = new Set(['APARTADO_VENTA', 'VENDIDO', 'RESERVED_SALE']);
+
+function isRollBlockedForSale(roll) {
+  if (!roll) return false;
+  const status = String(roll.status || '').trim().toUpperCase();
+  if (SALE_BLOCKED_STATUSES.has(status)) return true;
+  const nextStage = String(roll.next_allowed_stage || '').trim().toUpperCase();
+  if (nextStage === 'VENTA') return true;
+  const route = normalizeRoute(roll.route);
+  if (route.length > 0 && route.every((s) => s === 'TELARES' || s === 'VENTA') && route.includes('VENTA')) {
+    return true;
+  }
+  return false;
+}
 
 class CorteService {
+  async getCorteWip({ transaction } = {}) {
+    const corteArea = await Area.findOne({ where: { code: 'CORTE' }, transaction });
+    if (!corteArea) throw httpError(500, 'No está configurada el área de Corte.');
+    const rolls = await ViajeroRoll.findAll({
+      where: {
+        status: 'DISPONIBLE',
+        is_active: true,
+        [Op.or]: [
+          { current_stage: 'CORTE' },
+          { current_stage: 'LAMINADO', next_allowed_stage: 'CORTE' },
+          { current_stage: 'GLOBO', next_allowed_stage: 'CORTE' },
+        ],
+      },
+      include: [
+        { model: ProductionBom, as: 'bom', attributes: ['id', 'code', 'name'] },
+        { model: Loom, as: 'loom', attributes: ['id', 'code', 'name'] },
+        { model: QrCode, as: 'identityQr', attributes: ['id', 'qr_code', 'current_area_id'], include: [{ model: TraceableItem, as: 'traceable_item', attributes: ['current_area_id', 'quantity_current', 'unit', 'status', 'product_name', 'metadata'] }] },
+      ],
+      order: [['updated_at', 'DESC']],
+      transaction,
+    });
+    return rolls
+      .filter((roll) => Number(roll.identityQr?.traceable_item?.current_area_id) === Number(corteArea.id))
+      .map((roll) => ({
+        id: roll.id,
+        roll_code: roll.roll_code,
+        qr_code: roll.qr_code,
+        product_name: roll.identityQr?.traceable_item?.product_name || roll.output_product_name || roll.bom?.name || null,
+        output_pti_code: roll.identityQr?.traceable_item?.metadata?.output_pti_code || null,
+        bom: roll.bom ? { code: roll.bom.code, name: roll.bom.name } : null,
+        loom: roll.loom ? { code: roll.loom.code, name: roll.loom.name } : null,
+        meters: Number(roll.meters || 0),
+        weight_kg: Number(roll.weight_kg || 0),
+        current_stage: roll.current_stage,
+        source_origin: roll.current_stage === 'CORTE' ? 'TELARES_DIRECTO' : roll.current_stage,
+        next_allowed_stage: roll.next_allowed_stage,
+        received_at: roll.updated_at,
+      }));
+  }
+
+  async directPickupFromTelares({ qrCode, pickedBy }) {
+    const clean = normalizeViajeroQr(qrCode);
+    if (!clean) throw httpError(400, 'Escanea el QR viajero del rollo de Telares.');
+    return sequelize.transaction(async (transaction) => {
+      const roll = await ViajeroRoll.findOne({
+        where: {
+          [Op.or]: [
+            { qr_code: clean },
+            { roll_code: clean },
+            { qr_code: `VIAJERO-${clean}` },
+            { roll_code: clean.replace(/^VIAJERO-/, '') },
+          ],
+          is_active: true,
+        },
+        include: [
+          { model: ProductionBom, as: 'bom', attributes: ['id', 'code', 'name', 'product_kind'] },
+          { model: Loom, as: 'loom', attributes: ['id', 'code', 'name'] },
+        ],
+        transaction,
+        lock: { level: transaction.LOCK.UPDATE, of: ViajeroRoll },
+      });
+      if (!roll) throw httpError(404, 'El QR no corresponde a un rollo activo.');
+      if (isRollBlockedForSale(roll)) {
+        throw httpError(409, `El rollo ${roll.roll_code} está destinado/apartado para Venta y no puede transferirse a Corte.`);
+      }
+      if (roll.current_stage !== 'TELARES' || roll.status !== 'DISPONIBLE') {
+        throw httpError(409, `El rollo ${roll.roll_code} ya no está disponible en Telares (etapa actual: ${roll.current_stage}, estado: ${roll.status}).`);
+      }
+      const alreadyReserved = await CorteLaminadoOrderItem.findOne({
+        where: { roll_id: roll.id, status: { [Op.in]: ACTIVE_RESERVATION_STATES } },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (alreadyReserved) {
+        throw httpError(409, `El rollo ${roll.roll_code} ya fue tomado por una orden de proceso en curso.`);
+      }
+
+      const corteArea = await Area.findOne({ where: { code: 'CORTE' }, transaction });
+      const qr = await QrCode.findByPk(roll.virgin_qr_code_id, { transaction, lock: transaction.LOCK.UPDATE });
+      const traceable = qr
+        ? await TraceableItem.findOne({ where: { qr_code_id: qr.id }, transaction, lock: transaction.LOCK.UPDATE })
+        : null;
+      if (!corteArea || !qr || !traceable) {
+        throw httpError(409, `No se pudo transferir la custodia de ${roll.roll_code}; falta área de Corte, QR o genealogía.`);
+      }
+
+      const pickedAt = new Date();
+      const fromAreaId = traceable.current_area_id;
+      await roll.update({ current_stage: 'CORTE', next_allowed_stage: 'CONFECCION', status: 'DISPONIBLE' }, { transaction });
+      await qr.update({ current_area_id: corteArea.id, used_by: pickedBy, used_at: pickedAt }, { transaction });
+      await traceable.update({ current_area_id: corteArea.id, status: 'RECIBIDO', location: 'WIP de Corte', updated_by: pickedBy }, { transaction });
+      await TraceabilityMovement.create({
+        traceable_item_id: traceable.id,
+        qr_code_id: qr.id,
+        movement_type: 'TRANSFERENCIA_AREA',
+        from_area_id: fromAreaId,
+        to_area_id: corteArea.id,
+        quantity: Number(roll.weight_kg || 0),
+        unit: 'KG',
+        balance_after: Number(traceable.quantity_current || 0),
+        reference_folio: roll.roll_code,
+        notes: `Corte escaneó y recibió directamente el rollo ${roll.roll_code} desde Telares (ruta directa sin Laminado/Liner).`,
+        metadata: { roll_id: roll.id, roll_code: roll.roll_code, pickup_kind: 'CORTE_DIRECT_SCAN' },
+        performed_by: pickedBy,
+      }, { transaction });
+      await ViajeroRoutingLog.create({
+        viajero_roll_id: roll.id,
+        from_stage: 'TELARES',
+        to_stage: 'CORTE',
+        area_id: corteArea.id,
+        operator_id: pickedBy,
+        action: 'RECOGIDA_DIRECTA_CORTE',
+        meters_in: roll.meters,
+        meters_out: roll.meters,
+        weight_in_kg: roll.weight_kg,
+        weight_out_kg: roll.weight_kg,
+        notes: `Custodia dinámica asignada a Corte mediante escaneo directo de ${roll.roll_code}.`,
+      }, { transaction });
+
+      return {
+        success: true,
+        roll: toRollSummary(roll),
+        message: `Rollo ${roll.roll_code} recibido directamente en WIP de Corte (${Number(roll.meters)} m).`,
+      };
+    });
+  }
+
   async getLaminatedWip({ transaction } = {}) {
     const corteArea = await Area.findOne({ where: { code: 'CORTE' }, transaction });
     if (!corteArea) throw httpError(500, 'No está configurada el área de Corte.');
@@ -388,6 +529,7 @@ class CorteService {
     ]);
     const reserved = new Set(reservations.map((item) => Number(item.roll_id)));
     return rolls.filter((roll) => !reserved.has(Number(roll.id))
+      && !isRollBlockedForSale(roll)
       && normalizeRoute(roll.route).includes(stage)
       && String(roll.next_allowed_stage).toUpperCase() === stage);
   }
@@ -428,9 +570,22 @@ class CorteService {
       order: [['is_urgent', 'DESC'], ['requested_at', 'ASC'], ['id', 'ASC'], [{ model: CorteLaminadoOrderItem, as: 'items' }, 'id', 'ASC']],
       limit: 200,
     });
+    const eligibleByDestination = {};
+    const destinations = new Set(orders.map((o) => normalizeDestination(o.destination_area_code || 'LAMINADO')));
+    await Promise.all(Array.from(destinations).map(async (dest) => {
+      eligibleByDestination[dest] = await this.getProcessEligibleRolls(dest);
+    }));
+
     return orders.map((order) => {
       const destination = normalizeDestination(order.destination_area_code || 'LAMINADO');
+      const stage = stageForArea(destination);
       const spec = destination === 'GLOBO' ? order.targetGloboSpecification : order.targetSpecification;
+      const suggestedFifo = spec && ['REQUESTED', 'PARTIALLY_PICKED'].includes(order.status)
+        ? (eligibleByDestination[destination] || [])
+            .filter((roll) => rollTransformation.compatibility(spec, roll, stage))
+            .slice(0, 5)
+            .map(toRollSummary)
+        : [];
       return {
         id: order.id, order_number: order.order_number, status: order.status,
         destination_area_code: destination, is_urgent: Boolean(order.is_urgent), urgent_reason: order.urgent_reason,
@@ -438,6 +593,7 @@ class CorteService {
         requester: order.requester ? `${order.requester.first_name || ''} ${order.requester.last_name || ''}`.trim() || order.requester.username : '—',
         notes: order.notes, requested_roll_count: Number(order.requested_roll_count || order.items?.length || 0),
         target_specification: spec ? { id: spec.id, code: spec.code, output_pti_code: spec.output_pti_code, output_product_name: spec.output_product_name } : null,
+        suggested_fifo_rolls: suggestedFifo,
         pending_pickup_count: (order.items || []).filter((item) => item.status === 'REQUESTED').length,
         picked_count: (order.items || []).filter((item) => item.status === 'PICKED').length,
         processed_count: (order.items || []).filter((item) => ['PROCESSED', 'RECEIVED'].includes(item.status)).length,
@@ -488,7 +644,13 @@ class CorteService {
           { model: Loom, as: 'loom', attributes: ['id', 'code', 'name'] },
         ], transaction, lock: { level: transaction.LOCK.UPDATE, of: ViajeroRoll },
       });
-      if (!roll || roll.current_stage !== 'TELARES' || roll.status !== 'DISPONIBLE') throw httpError(409, 'El QR no identifica un rollo disponible actualmente en Telares.');
+      if (!roll) throw httpError(409, 'El QR no identifica un rollo disponible actualmente en Telares.');
+      if (isRollBlockedForSale(roll)) {
+        const nextAvailable = await this.getProcessEligibleRolls(requestedDestination, { transaction });
+        const nextHint = nextAvailable[0] ? ` Toma el siguiente rollo FIFO disponible: ${nextAvailable[0].roll_code}.` : ' Actualiza la cola para ver disponibilidad.';
+        throw httpError(409, `El rollo ${roll.roll_code} fue apartado para Venta y no puede asignarse a ${requestedDestination}.${nextHint}`);
+      }
+      if (roll.current_stage !== 'TELARES' || roll.status !== 'DISPONIBLE') throw httpError(409, 'El QR no identifica un rollo disponible actualmente en Telares.');
       const alreadyReserved = await CorteLaminadoOrderItem.findOne({ where: { roll_id: roll.id, status: { [Op.in]: ACTIVE_RESERVATION_STATES } }, transaction, lock: transaction.LOCK.UPDATE });
       if (alreadyReserved) throw httpError(409, 'Este rollo ya está asignado a una orden; no puede recogerse dos veces.');
       const stage = stageForArea(requestedDestination);

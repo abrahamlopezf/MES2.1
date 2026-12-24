@@ -1,5 +1,8 @@
 'use strict';
 const service = require('./corte.service');
+const catalogService = require('./services/corteCatalog.service');
+const bundleService = require('./services/corteBundle.service');
+const areaProcessScrapService = require('../wip/areaProcessScrap.service');
 
 class CorteController {
   async eligible(req, res, next) { try { res.json({ success: true, data: await service.getEligibleRolls() }); } catch (error) { next(error); } }
@@ -48,6 +51,73 @@ class CorteController {
   }
   async laminatedOutputTransfers(req, res, next) {
     try { res.json({ success: true, data: await service.listProcessOrders({ destinationAreaCode: 'LAMINADO' }) }); } catch (error) { next(error); }
+  }
+  async corteWip(req, res, next) {
+    try { res.json({ success: true, data: await service.getCorteWip() }); } catch (error) { next(error); }
+  }
+  async directPickupScan(req, res, next) {
+    try { res.json({ success: true, data: await service.directPickupFromTelares({ qrCode: req.body.qr_code, pickedBy: req.user.id }) }); } catch (error) { next(error); }
+  }
+  async listCutParts(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.listCutParts({ includeInactive: req.query.include_inactive === 'true' }) }); } catch (error) { next(error); }
+  }
+  async createCutPart(req, res, next) {
+    try { res.status(201).json({ success: true, data: await catalogService.saveCutPart(req.body, req.user.id) }); } catch (error) { next(error); }
+  }
+  async updateCutPart(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.saveCutPart(req.body, req.user.id, req.params.id) }); } catch (error) { next(error); }
+  }
+  async listBigBagModels(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.listBigBagModels({ includeInactive: req.query.include_inactive === 'true' }) }); } catch (error) { next(error); }
+  }
+  async createBigBagModel(req, res, next) {
+    try { res.status(201).json({ success: true, data: await catalogService.saveBigBagModel(req.body, req.user.id) }); } catch (error) { next(error); }
+  }
+  async updateBigBagModel(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.saveBigBagModel(req.body, req.user.id, req.params.id) }); } catch (error) { next(error); }
+  }
+  async listBundles(req, res, next) {
+    try { res.json({ success: true, data: await bundleService.listBundles({ limit: req.query.limit, status: req.query.status }) }); } catch (error) { next(error); }
+  }
+  async createBundle(req, res, next) {
+    try {
+      res.status(201).json({
+        success: true,
+        data: await bundleService.createBundle({
+          sourceRollId: req.body.source_roll_id,
+          cutPartSpecId: req.body.cut_part_spec_id,
+          bigbagModelId: req.body.bigbag_model_id || null,
+          virginQrCode: req.body.virgin_qr_code,
+          piecesCount: req.body.pieces_count,
+          metersConsumed: req.body.meters_consumed,
+          weightKg: req.body.weight_kg,
+          scrapWeightKg: req.body.scrap_weight_kg,
+          keepRollRemnant: req.body.keep_roll_remnant !== false,
+          shiftNumber: req.body.shift_number,
+          notes: req.body.notes,
+          operatorId: req.user.id,
+        }),
+      });
+    } catch (error) { next(error); }
+  }
+  async scrapSummary(req, res, next) {
+    try {
+      const data = await bundleService.getScrapSummary();
+      res.json({ success: true, data });
+    } catch (error) { next(error); }
+  }
+  async weighScrapLog(req, res, next) {
+    try {
+      const data = await areaProcessScrapService.weighScrapLog({
+        id: Number(req.params.id),
+        areaCode: 'CORTE',
+        scrap_weight_kg: req.body.scrap_weight_kg,
+        reason: req.body.reason,
+        notes: req.body.notes,
+        userId: req.user.id,
+      });
+      res.json({ success: true, data, message: 'Peso de merma/scrap de Corte actualizado.' });
+    } catch (error) { next(error); }
   }
 }
 
