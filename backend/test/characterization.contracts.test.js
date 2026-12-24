@@ -408,28 +408,28 @@ test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master
   }
 });
 
-test('Caracterización MVC 11: Ningún controlador (*.controller.js) importa ORM/Sequelize directamente', () => {
+test('Caracterización MVC 11: Ningún controlador (*.controller.js) ni ruta (*.routes.js) importa ORM/Sequelize directamente', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const modulesDir = path.resolve(__dirname, '../src/modules');
-  const controllers = [];
+  const targets = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.name.endsWith('.controller.js')) controllers.push(full);
+      else if (entry.name.endsWith('.controller.js') || entry.name.endsWith('.routes.js')) targets.push(full);
     }
   };
   walk(modulesDir);
-  assert.ok(controllers.length >= 40, `Se esperaban al menos 40 controladores, encontrados: ${controllers.length}`);
+  assert.ok(targets.length >= 60, `Se esperaban al menos 60 controladores y rutas, encontrados: ${targets.length}`);
 
   const forbidden = /require\(['"][^'"]*database\/models['"]\)|require\(['"]sequelize['"]\)|\bsequelize\.transaction\s*\(/;
   const violations = [];
-  for (const file of controllers) {
+  for (const file of targets) {
     const content = fs.readFileSync(file, 'utf8');
     if (forbidden.test(content)) {
       violations.push(path.relative(modulesDir, file));
     }
   }
-  assert.deepEqual(violations, [], `Controladores con acceso directo a ORM/Sequelize: ${violations.join(', ')}`);
+  assert.deepEqual(violations, [], `Controladores/rutas con acceso directo a ORM/Sequelize: ${violations.join(', ')}`);
 });

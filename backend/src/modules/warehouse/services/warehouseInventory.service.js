@@ -419,10 +419,16 @@ const changeLocation = async (payload, currentUser) => {
 };
 
 
+const getActiveTipoBaja = async () => {
+  const { TipoBaja } = require('../../../database/models');
+  return TipoBaja.findAll({ where: { is_active: true }, order: [['id', 'ASC']] });
+};
+
 module.exports = {
   getInventory,
   getAreaInventory,
   getMaterialLotes,
   getLoteDetails,
   changeLocation,
+  getActiveTipoBaja,
 };

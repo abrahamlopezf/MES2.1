@@ -134,6 +134,11 @@ class MaterialSearchService {
 
     return material;
   }
+
+  async getActiveRankings() {
+    const { Ranking } = require('../../../database/models');
+    return Ranking.findAll({ where: { is_active: true } });
+  }
 }
 
 module.exports = new MaterialSearchService();

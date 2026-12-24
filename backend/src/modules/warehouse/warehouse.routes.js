@@ -141,15 +141,7 @@ router.get(
   '/tipo-baja',
   authorizeWarehouseArea,
   authorizePermission('warehouse.read', 'inventory.view', 'warehouse.waste', 'warehouse.waste.request', 'warehouse.dispose'),
-  async (req, res, next) => {
-    try {
-      const { TipoBaja } = require('../../database/models');
-      const tipos = await TipoBaja.findAll({ where: { is_active: true }, order: [['id', 'ASC']] });
-      res.status(200).json({ success: true, data: tipos });
-    } catch (e) {
-      next(e);
-    }
-  }
+  warehouseController.getTipoBaja
 );
 
 router.get(

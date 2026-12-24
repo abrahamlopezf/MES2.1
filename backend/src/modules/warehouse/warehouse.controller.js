@@ -241,6 +241,15 @@ const getMermaScrapDevolucionesPdf = async (req, res, next) => {
   }
 };
 
+const getTipoBaja = async (req, res, next) => {
+  try {
+    const tipos = await warehouseService.getActiveTipoBaja();
+    return res.status(200).json({ success: true, data: tipos });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getPendingExtrusionPtiTransfers,
   receiveExtrusionPtiTransfer,
@@ -266,5 +275,6 @@ module.exports = {
   getMermaScrapDevolucionesReport,
   getMonthlyReportPdf,
   getSuppliersReportPdf,
-  getMermaScrapDevolucionesPdf
+  getMermaScrapDevolucionesPdf,
+  getTipoBaja
 };

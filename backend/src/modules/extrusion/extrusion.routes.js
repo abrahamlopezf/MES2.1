@@ -114,8 +114,8 @@ router.use((req, res, next) => {
 
 const requireActiveShift = ({ allowExpired = false } = {}) => async (req, res, next) => {
   try {
-    const { ExtrusionShiftSession } = require('../../database/models');
-    const session = await ExtrusionShiftSession.findOne({ where: { status: 'ABIERTO' }, order: [['opened_at', 'DESC']] });
+    const extrusionService = require('./extrusion.service');
+    const session = await extrusionService.getActiveExtrusionShiftSession();
     if (!session) return res.status(409).json({ success: false, code: 'EXTRUSION_SHIFT_REQUIRED', message: 'No hay turno de Extrusión abierto. El supervisor responsable debe iniciarlo antes de operar.' });
     const roleCode = normalizeRoleCode(req.user?.role?.code || req.user?.role?.name || req.user?.role);
     if (['SUPERVISOR_EXTRUSION', 'SUPERVISOR_DE_EXTRUSION'].includes(roleCode) && Number(session.supervisor_id) !== Number(req.user?.id)) {
