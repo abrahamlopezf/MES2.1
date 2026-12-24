@@ -37,6 +37,21 @@ const SECRET_RULES = [
     description: 'Asignación literal de secreto JWT/QR/criptografía en código o configuración',
     regex: /(?:JWT_SECRET|QR_ENCRYPTION_KEY|QR_SECRET|ENCRYPTION_KEY|APP_SECRET)\s*[:=]\s*['"](?!\[REDACTED\]|<|your_|changeme|dummy_local_password)[^'"]{8,}['"]/gi,
   },
+  {
+    id: 'PRIVATE_KEY_MATERIAL',
+    description: 'Bloque de llave privada PEM embebido en archivo del repositorio',
+    regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
+  },
+  {
+    id: 'GITHUB_TOKEN_LITERAL',
+    description: 'Token de acceso personal de GitHub embebido en archivo',
+    regex: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  },
+  {
+    id: 'RENDER_API_KEY_LITERAL',
+    description: 'API key de Render embebida en archivo',
+    regex: /\brnd_[A-Za-z0-9]{20,}\b/g,
+  },
 ];
 
 const EXCLUDED_DIRS = new Set([
@@ -88,12 +103,17 @@ function runSecurityScan(rootDirectory = ROOT) {
   }
   for (const rel of trackedFiles) {
     const baseName = path.basename(rel);
-    if (/(^|\/)([^/]*\.(?:dump|sql|bak)|[^/]*(?:error|validation)_log\.txt)$/i.test(rel) || isRealEnvironmentFile(baseName)) {
+    if (
+      /(^|\/)([^/]*\.(?:dump|sql|bak|log|pem|key|p12|pfx|jks)|[^/]*(?:error|validation)_log\.txt|[^/]*(?:storageState|auth-state)[^/]*\.json)$/i.test(rel) ||
+      /^(?:docs|output|img|backend\/docs|backend\/scripts|\.agents)\//i.test(rel) ||
+      rel === 'skills-lock.json' ||
+      isRealEnvironmentFile(baseName)
+    ) {
       findings.push({
         file: rel,
         line: null,
         ruleId: 'TRACKED_SENSITIVE_ARTIFACT',
-        description: 'Archivo de entorno, dump o log rastreado por Git; debe conservarse local y excluirse del índice.',
+        description: 'Archivo sensible, respaldo, llave, sesión o documentación local rastreado por Git; debe conservarse local y excluirse del índice.',
       });
     }
   }
