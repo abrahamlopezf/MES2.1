@@ -37,6 +37,19 @@ export const GlobalAdminRoute: React.FC<{ children?: React.ReactNode }> = ({ chi
   return children ? <>{children}</> : <Outlet />;
 };
 
+const PLANT_SYNC_ALLOWED_ROLES = new Set([
+  'SUPERADMIN', 'ADMIN_GRAL', 'ADMIN_GENERAL', 'ADMIN',
+  'ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXT', 'SUPERVISOR_EXTRUSION',
+  'ADMIN_TELARES', 'ADMIN_TEL', 'SUPERVISOR_TELARES', 'SUPERVISOR_TEL',
+]);
+
+export const PlantSyncRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuthStore();
+  const roleCode = (typeof user?.role === 'string' ? user.role : (user?.role?.code || user?.role?.name))?.toUpperCase() || '';
+  if (!PLANT_SYNC_ALLOWED_ROLES.has(roleCode)) return <Navigate to="/dashboard" replace />;
+  return children ? <>{children}</> : <Outlet />;
+};
+
 export const UsersManagementRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { user } = useAuthStore();
   const isAllowed = isAdminUser(user) || canManageUsers(user);

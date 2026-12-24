@@ -47,7 +47,7 @@ import { ExtrusionWipInventoryPage } from '../modules/extrusion/presentation/pag
 import ExtrusionScrapControlPage from '../modules/extrusion/presentation/pages/ExtrusionScrapControlPage';
 import ExtrusionShiftPage from '../modules/extrusion/presentation/pages/ExtrusionShiftPage';
 import ExtrusionReportsPage from '../modules/extrusion/presentation/pages/ExtrusionReportsPage';
-import { SuperAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute } from './SuperAdminRoute';
+import { SuperAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute, PlantSyncRoute } from './SuperAdminRoute';
 import AdminAlmRoute from './AdminAlmRoute';
 import PermissionRoute from './PermissionRoute';
 import QrBatchManagerRoute from './QrBatchManagerRoute';
@@ -60,6 +60,7 @@ import TelaresCatalogPage from '../modules/telares/presentation/pages/TelaresCat
 import TelaresOperatorsPage from '../modules/telares/presentation/pages/TelaresOperatorsPage';
 import TelaresDashboard from '../modules/telares/presentation/pages/TelaresDashboard';
 import TelaresScrapControlPage from '../modules/telares/presentation/pages/TelaresScrapControlPage';
+import PlantInitialSyncPage from '../modules/plantSync/presentation/pages/PlantInitialSyncPage';
 import GloboCatalogPage from '../modules/globo/pages/GloboCatalogPage';
 import GloboWipPage from '../modules/globo/pages/GloboWipPage';
 import LaminadoCatalogPage from '../modules/laminado/pages/LaminadoCatalogPage';
@@ -461,6 +462,10 @@ export const router = createBrowserRouter([
           {
             path: '/viajero',
             element: <Navigate to="/production/viajero-tracker" replace />
+          },
+          {
+            path: '/plant-sync',
+            element: <PlantSyncRoute><PlantInitialSyncPage /></PlantSyncRoute>
           },
           // Warehouse
           {
