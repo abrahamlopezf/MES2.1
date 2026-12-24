@@ -35,6 +35,7 @@ const telaresRoutes = require('../modules/telares/telares.routes');
 const globoRoutes = require('../modules/globo/globo.routes');
 const laminadoRoutes = require('../modules/laminado/laminado.routes');
 const corteRoutes = require('../modules/corte/corte.routes');
+const plantSyncRoutes = require('../modules/plantSync/plantSync.routes');
 
 const router = express.Router();
 
@@ -70,5 +71,6 @@ router.use('/telares', telaresRoutes);
 router.use('/globo', globoRoutes);
 router.use('/laminado', laminadoRoutes);
 router.use('/corte', corteRoutes);
+router.use('/plant-sync', plantSyncRoutes);
 
 module.exports = router;

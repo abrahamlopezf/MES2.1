@@ -407,3 +407,29 @@ test('Caracterización BD QA 10: La protección QA cubre las 30 tablas de Master
     await client.end();
   }
 });
+
+test('Caracterización MVC 11: Ningún controlador (*.controller.js) importa ORM/Sequelize directamente', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const modulesDir = path.resolve(__dirname, '../src/modules');
+  const controllers = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.controller.js')) controllers.push(full);
+    }
+  };
+  walk(modulesDir);
+  assert.ok(controllers.length >= 40, `Se esperaban al menos 40 controladores, encontrados: ${controllers.length}`);
+
+  const forbidden = /require\(['"][^'"]*database\/models['"]\)|require\(['"]sequelize['"]\)|\bsequelize\.transaction\s*\(/;
+  const violations = [];
+  for (const file of controllers) {
+    const content = fs.readFileSync(file, 'utf8');
+    if (forbidden.test(content)) {
+      violations.push(path.relative(modulesDir, file));
+    }
+  }
+  assert.deepEqual(violations, [], `Controladores con acceso directo a ORM/Sequelize: ${violations.join(', ')}`);
+});

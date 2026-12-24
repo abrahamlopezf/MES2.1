@@ -156,6 +156,17 @@ const menuGroups = [
     ]
   },
   {
+    label: "Arranque en Vivo (Planta)",
+    path: "/plant-sync",
+    icon: "sync",
+    permission: "",
+    allowedRoles: [
+      "SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN",
+      "ADMIN_EXT", "ADMIN_EXTRUSION", "SUPERVISOR_EXT", "SUPERVISOR_EXTRUSION",
+      "ADMIN_TELARES", "ADMIN_TEL", "SUPERVISOR_TELARES", "SUPERVISOR_TEL"
+    ],
+  },
+  {
     label: "QR Viajero",
     path: "/production/viajero-tracker",
     icon: "qr_code_scanner",

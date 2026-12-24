@@ -1039,6 +1039,105 @@ class ConsumptionOrderService {
       throw error;
     }
   }
+
+  async createOrderWithNotifications({ requested_by, requesting_area_id, items, notes, user, body, prepareOrderNotificationPolicy, capturedNotificationProof }) {
+    const { Role } = require('../../database/models');
+    const t = await sequelize.transaction();
+    let order;
+    let notificationPolicy = null;
+    let notificationProof = null;
+
+    try {
+      notificationPolicy = await prepareOrderNotificationPolicy({ sequelize, user, body });
+      if (notificationPolicy) {
+        const admins = await User.findAll({
+          attributes: ['id'],
+          include: [{ model: Role, as: 'role', attributes: [], where: { code: 'ADMIN_ALM' } }],
+          transaction: t,
+        });
+        notificationProof = capturedNotificationProof(notificationPolicy, admins.map(admin => ({ recipient_id: admin.id })));
+      }
+
+      order = await this.createOrder(
+        { requested_by, requesting_area_id, items, notes },
+        t
+      );
+
+      await t.commit();
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+
+    if (!notificationPolicy) {
+      try {
+        const admins = await User.findAll({
+          include: [{ model: Role, as: 'role', where: { code: 'ADMIN_ALM' } }]
+        });
+
+        const notifications = admins.map(admin => ({
+          recipient_id: admin.id,
+          title: 'Nueva Orden de Consumo',
+          message: `Se ha generado una nueva orden de consumo (${order.order_number}).?order_uuid=${order.uuid}`,
+          type: 'SYSTEM',
+          is_read: false
+        }));
+
+        await Notification.bulkCreate(notifications);
+      } catch (err) {
+        console.error('Notification error', err);
+      }
+    }
+
+    return { order, notificationProof };
+  }
+
+  async scanFulfillmentItemTransactional(uuid, qrData, resolved_by) {
+    const t = await sequelize.transaction();
+    try {
+      const order = await this.scanFulfillmentItem(uuid, qrData, resolved_by, t);
+      await t.commit();
+      return order;
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+  }
+
+  async updateOrderStatusTransactional(uuid, status, resolved_by) {
+    const t = await sequelize.transaction();
+    try {
+      const order = await this.updateOrderStatus(uuid, status, resolved_by, t);
+      await t.commit();
+      return order;
+    } catch (error) {
+      await t.rollback();
+      throw error;
+    }
+  }
+
+  async notifyWarehouseAdminsOnCancel(order, reason) {
+    try {
+      const { Role } = require('../../database/models');
+      const admins = await User.findAll({
+        include: [{ model: Role, as: 'role', where: { code: 'ADMIN_ALM' } }]
+      });
+
+      const notifications = admins.map(admin => ({
+        recipient_id: admin.id,
+        title: 'Orden de Consumo Cancelada',
+        message: `La orden de consumo ${order.order_number} ha sido cancelada por el almacén. Motivo: ${reason}`,
+        type: 'SYSTEM',
+        is_read: false
+      }));
+
+      if (notifications.length > 0) {
+        await Notification.bulkCreate(notifications);
+      }
+    } catch (err) {
+      console.error('Notification error on cancel', err);
+    }
+  }
 }
 
 module.exports = new ConsumptionOrderService();
