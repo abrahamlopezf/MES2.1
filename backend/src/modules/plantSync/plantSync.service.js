@@ -30,6 +30,7 @@ const { decryptQrData } = require('../../shared/utils/crypto.utils');
 const GLOBAL_ADMIN_ROLES = new Set(['SUPERADMIN', 'ADMIN_GRAL', 'ADMIN_GENERAL', 'ADMIN']);
 const EXTRUSION_SYNC_ROLES = new Set(['ADMIN_EXT', 'ADMIN_EXTRUSION', 'SUPERVISOR_EXT', 'SUPERVISOR_EXTRUSION']);
 const TELARES_SYNC_ROLES = new Set(['ADMIN_TELARES', 'ADMIN_TEL', 'SUPERVISOR_TELARES', 'SUPERVISOR_TEL']);
+const ROLL_AREA_SYNC_ROLES = new Set(['ADMIN_LAMINADO', 'SUPERVISOR_LAMINADO', 'ADMIN_GLOBO', 'SUPERVISOR_GLOBO']);
 
 const getRoleCode = (user) => String(
   typeof user?.role === 'string' ? user.role : (user?.role?.code || user?.role?.name || '')
@@ -48,6 +49,9 @@ const getAllowedTabsForUser = (user) => {
   if (TELARES_SYNC_ROLES.has(roleCode)) {
     tabs.add('pti-rack');
     tabs.add('loom-creel');
+    tabs.add('viajero-roll');
+  }
+  if (ROLL_AREA_SYNC_ROLES.has(roleCode)) {
     tabs.add('viajero-roll');
   }
   return [...tabs];

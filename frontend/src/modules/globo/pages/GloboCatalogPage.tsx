@@ -252,6 +252,28 @@ export const GloboCatalogPage: React.FC = () => {
     }));
   };
 
+  const handleLoadOfficialLinerFormula = () => {
+    const findMatch = (keywords: string[]) =>
+      recipeMaterialGroups.find((mat: any) => {
+        const normalized = normalizeMaterialName(mat.name);
+        return keywords.some((kw) => normalized.includes(kw));
+      });
+    const pe = findMatch(['POLIETILENO', 'PE ']);
+    const buteno = findMatch(['BUTENO']);
+    const antibloqueo = findMatch(['ANTIBLOQUEO', 'ANTI BLOQUEO', 'ANTIBLOCK']);
+    const preset: MaterialItemDraft[] = [
+      { material_id: pe ? Number(pe.id) : '', quantity: 75, unit: 'KG', notes: 'Fórmula oficial Liner: Polietileno 88.3% (±5%)' },
+      { material_id: buteno ? Number(buteno.id) : '', quantity: 9, unit: 'KG', notes: 'Fórmula oficial Liner: Buteno 10.6% (±5%)' },
+      { material_id: antibloqueo ? Number(antibloqueo.id) : '', quantity: 0.9, unit: 'KG', notes: 'Fórmula oficial Liner: Antibloqueo 1.1% (±5%)' },
+    ];
+    setFormData((prev) => ({
+      ...prev,
+      standard_waste_percentage: prev.standard_waste_percentage === '' ? 5 : prev.standard_waste_percentage,
+      materials: preset,
+    }));
+    toast.success('Fórmula base oficial de Liner (88.3% PE / 10.6% Buteno / 1.1% Antibloqueo) cargada. Puedes editar materiales y cantidades libremente.');
+  };
+
   const handleRemoveMaterialRow = (index: number) => {
     setFormData((prev) => ({
       ...prev,
@@ -828,20 +850,31 @@ export const GloboCatalogPage: React.FC = () => {
 
                 {/* 4. Insumos de Almacén Requeridos */}
                 <div className="p-3.5 rounded-xl border border-purple-500/30 bg-purple-500/5 space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="text-xs font-black uppercase text-purple-400 tracking-wider flex items-center gap-1.5">
                       <Sliders className="h-4 w-4" />
                       Insumos de Almacén Requeridos (receta para metros estándar)
                     </h4>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleAddMaterialRow}
-                      className="h-7 text-xs bg-purple-600 hover:bg-purple-700 text-white"
-                    >
-                      <Plus className="h-3.5 w-3.5 mr-1" />
-                      Agregar Insumo
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleLoadOfficialLinerFormula}
+                        className="min-h-11 px-3 text-xs border-purple-500/50 text-purple-300 hover:bg-purple-500/20"
+                      >
+                        Cargar Fórmula Base Liner
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleAddMaterialRow}
+                        className="min-h-11 px-3 text-xs bg-purple-600 hover:bg-purple-700 text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5 mr-1" />
+                        Agregar Insumo
+                      </Button>
+                    </div>
                   </div>
                   <p className="text-xs text-slate-400">Registra el KG de cada insumo necesario para los metros estándar de salida definidos arriba.</p>
 
