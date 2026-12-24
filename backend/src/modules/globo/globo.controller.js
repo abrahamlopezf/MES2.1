@@ -1,5 +1,6 @@
 const globoService = require('./globo.service');
 const telaresScrapObservationService = require('../wip/telaresScrapObservation.service');
+const areaProcessScrapService = require('../wip/areaProcessScrap.service');
 
 class GloboController {
   async getSpecifications(req, res, next) {
@@ -63,6 +64,20 @@ class GloboController {
     try {
       const data = await telaresScrapObservationService.record({ ...req.body, destinationAreaCode: 'GLOBO', userId: req.user.id });
       return res.status(201).json({ success: true, data });
+    } catch (err) { next(err); }
+  }
+
+  async weighScrapLog(req, res, next) {
+    try {
+      const data = await areaProcessScrapService.weighScrapLog({
+        id: req.params.id,
+        areaCode: 'GLOBO',
+        scrap_weight_kg: req.body?.scrap_weight_kg,
+        reason: req.body?.reason,
+        notes: req.body?.notes,
+        userId: req.user.id,
+      });
+      return res.status(200).json({ success: true, data, message: 'Peso de merma actualizado correctamente.' });
     } catch (err) { next(err); }
   }
 

@@ -30,6 +30,7 @@ const rollTransformation = require('../wip/rollTransformation');
 const buildRollSpecificationSnapshot = require('../wip/rollSpecificationSnapshot');
 const specificationCatalog = require('../wip/specificationCatalog');
 const telaresScrapObservationService = require('../wip/telaresScrapObservation.service');
+const areaProcessScrapService = require('../wip/areaProcessScrap.service');
 const { normalizeProductionRoute, normalizeStageName } = require('../telares/productionRules');
 const { normalizeRollOutputs, hashTransformationRequest, idempotentResult, idempotencyInputQr, applyCostVisibility } = require('../wip/rollTransformationOutputs');
 const { executeMultiRollTransformation } = require('../wip/multiRollTransformation.service');
@@ -252,6 +253,54 @@ class GloboService {
       totalValuationMxn = Number((warehouseVal + fabricVal).toFixed(2));
     }
 
+    const mappedScrapLogs = (await AreaProcessScrapLog.findAll({
+      where: { area_id: globoArea.id },
+      include: [
+        { model: QrCode, as: 'sourceQr', attributes: ['qr_code'] },
+        { model: QrCode, as: 'outputQr', attributes: ['qr_code'] },
+        { model: User, as: 'recorder', attributes: ['id', 'first_name', 'last_name'] },
+      ],
+      order: [['created_at', 'DESC']],
+      limit: 100,
+    })).map((log) => ({
+      id: log.id,
+      roll_id: log.viajero_roll_id,
+      source_qr: log.sourceQr?.qr_code || 'N/A',
+      output_qr: log.outputQr?.qr_code || 'N/A',
+      output_pti_code: log.output_pti_code,
+      specification_code: log.specification_code,
+      processed_meters: Number(log.processed_meters),
+      good_meters: Number(log.good_meters),
+      scrap_meters: Number(log.scrap_meters),
+      good_weight_kg: Number(log.good_weight_kg),
+      scrap_weight_kg: log.scrap_weight_kg == null ? null : Number(log.scrap_weight_kg),
+      reason: log.reason,
+      notes: log.notes,
+      recorded_by: log.recorder ? `${log.recorder.first_name || ''} ${log.recorder.last_name || ''}`.trim() : 'N/A',
+      created_at: log.created_at,
+    }));
+
+    const mappedTelaresObservations = (await TelaresScrapObservation.findAll({
+      where: { destination_area_code: 'GLOBO' },
+      include: [
+        { model: QrCode, as: 'sourceQr', attributes: ['qr_code'] },
+        { model: User, as: 'recorder', attributes: ['first_name', 'last_name'] },
+      ],
+      order: [['created_at', 'DESC']],
+      limit: 100,
+    })).map((row) => ({
+      id: row.id,
+      roll_id: row.viajero_roll_id,
+      source_qr: row.sourceQr?.qr_code || 'N/A',
+      meter_start: Number(row.meter_start),
+      meter_end: Number(row.meter_end),
+      scrap_meters: Number(row.scrap_meters),
+      estimated_weight_kg: Number(row.estimated_weight_kg),
+      reason: row.reason,
+      recorded_by: row.recorder ? `${row.recorder.first_name || ''} ${row.recorder.last_name || ''}`.trim() : 'N/A',
+      created_at: row.created_at,
+    }));
+
     return {
       macro: {
         total_rolls_in_floor: totalRollsInFloor,
@@ -309,16 +358,9 @@ class GloboService {
         }
         return item;
       }),
-      scrap_logs: (await AreaProcessScrapLog.findAll({
-        where: { area_id: globoArea.id },
-        include: [
-          { model: QrCode, as: 'sourceQr', attributes: ['qr_code'] },
-          { model: QrCode, as: 'outputQr', attributes: ['qr_code'] },
-          { model: User, as: 'recorder', attributes: ['id', 'first_name', 'last_name'] },
-        ],
-        order: [['created_at', 'DESC']], limit: 100,
-      })).map((log) => ({ id: log.id, roll_id: log.viajero_roll_id, source_qr: log.sourceQr?.qr_code || 'N/A', output_qr: log.outputQr?.qr_code || 'N/A', output_pti_code: log.output_pti_code, specification_code: log.specification_code, processed_meters: Number(log.processed_meters), good_meters: Number(log.good_meters), scrap_meters: Number(log.scrap_meters), good_weight_kg: Number(log.good_weight_kg), scrap_weight_kg: log.scrap_weight_kg == null ? null : Number(log.scrap_weight_kg), reason: log.reason, notes: log.notes, recorded_by: log.recorder ? `${log.recorder.first_name || ''} ${log.recorder.last_name || ''}`.trim() : 'N/A', created_at: log.created_at })),
-      telares_scrap_observations: (await TelaresScrapObservation.findAll({ where: { destination_area_code: 'GLOBO' }, include: [{ model: QrCode, as: 'sourceQr', attributes: ['qr_code'] }, { model: User, as: 'recorder', attributes: ['first_name', 'last_name'] }], order: [['created_at', 'DESC']], limit: 100 })).map((row) => ({ id: row.id, roll_id: row.viajero_roll_id, source_qr: row.sourceQr?.qr_code || 'N/A', meter_start: Number(row.meter_start), meter_end: Number(row.meter_end), scrap_meters: Number(row.scrap_meters), estimated_weight_kg: Number(row.estimated_weight_kg), reason: row.reason, recorded_by: row.recorder ? `${row.recorder.first_name || ''} ${row.recorder.last_name || ''}`.trim() : 'N/A', created_at: row.created_at })),
+      scrap_logs: mappedScrapLogs,
+      telares_scrap_observations: mappedTelaresObservations,
+      scrap_summary: areaProcessScrapService.buildScrapSummary(mappedScrapLogs, mappedTelaresObservations),
       recent_transformed: recentTransformed.map((log) => ({
         id: log.id,
         roll_code: log.roll?.roll_code || 'N/A',
