@@ -1,14 +1,16 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
+const { collectHttp } = require('../functional-http-evidence.cjs');
 
-const screenshotsDirectory = path.resolve(
+const screenshotsDirectory = process.env.TRACEFLOW_RESPONSIVE_EVIDENCE_DIR || path.resolve(
   __dirname,
   '../../docs/frontend-responsive/evidence'
 );
 
 const viewportMatrix = [
   ['mobile', 320, 568],
+  ['mobile', 320, 720],
   ['mobile', 360, 640],
   ['mobile', 375, 667],
   ['mobile', 375, 812],
@@ -71,6 +73,10 @@ const protectedRouteSamples = [
   '/warehouse/receive',
   '/warehouse/reports',
 ];
+
+collectHttp(test, (request, endpoint) => request.isNavigationRequest() && (
+  endpoint === '/login' || protectedRouteSamples.includes(endpoint)
+));
 
 async function configureTheme(page, theme) {
   await page.emulateMedia({ colorScheme: theme.system });

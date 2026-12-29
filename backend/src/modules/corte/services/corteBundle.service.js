@@ -56,17 +56,24 @@ class CorteBundleService {
   async listBundles({ limit = 100, status = null } = {}) {
     const where = {};
     if (status) where.status = String(status).toUpperCase();
-    const rows = await CorteBundle.findAll({
-      where,
-      include: [
-        { model: CutPartSpec, as: 'partSpec', attributes: ['id', 'code', 'name', 'part_category', 'is_universal', 'width_cm', 'length_cm'] },
-        { model: BigBagModel, as: 'bigBagModel', attributes: ['id', 'code', 'name'] },
-        { model: ViajeroRoll, as: 'sourceRoll', attributes: ['id', 'roll_code', 'qr_code', 'current_stage', 'meters'] },
-        { model: User, as: 'operator', attributes: ['id', 'first_name', 'last_name', 'username'] },
-      ],
-      order: [['created_at', 'DESC']],
-      limit: Math.min(Math.max(Number(limit) || 100, 1), 300),
-    });
+    let rows;
+    try {
+      rows = await CorteBundle.findAll({
+        where,
+        include: [
+          { model: CutPartSpec, as: 'partSpec', attributes: ['id', 'code', 'name', 'part_category', 'is_universal', 'width_cm', 'length_cm'] },
+          { model: BigBagModel, as: 'bigBagModel', attributes: ['id', 'code', 'name'] },
+          { model: ViajeroRoll, as: 'sourceRoll', attributes: ['id', 'roll_code', 'qr_code', 'current_stage', 'meters'] },
+          { model: User, as: 'operator', attributes: ['id', 'first_name', 'last_name', 'username'] },
+        ],
+        order: [['created_at', 'DESC']],
+        limit: Math.min(Math.max(Number(limit) || 100, 1), 300),
+      });
+    } catch (error) {
+      const code = error?.original?.code || error?.parent?.code || error?.code;
+      if (code === '42P01') return [];
+      throw error;
+    }
 
     return rows.map((b) => ({
       id: b.id,

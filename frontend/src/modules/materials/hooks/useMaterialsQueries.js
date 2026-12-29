@@ -121,11 +121,12 @@ const getPayload = (response) => {
 const normalizeMaterialsResponse = (response) => {
   const root = response?.data ?? response;
   const payload = getPayload(response);
+  const resolvedMeta = response?.meta || root?.meta;
 
   if (Array.isArray(payload)) {
     return {
       items: payload,
-      meta: root?.meta || { total: payload.length },
+      meta: resolvedMeta || { total: payload.length },
     };
   }
 
@@ -137,16 +138,17 @@ const normalizeMaterialsResponse = (response) => {
 
   return {
     items: Array.isArray(items) ? items : [],
-    meta: root?.meta || { total: Number(payload?.total) || items.length || 0 },
+    meta: resolvedMeta || { total: Number(payload?.total) || items.length || 0 },
   };
 };
 
 const normalizeCategoriesResponse = (response) => {
   const payload = getPayload(response);
-
   const root = response?.data ?? response;
+  const resolvedMeta = response?.meta || root?.meta;
+
   if (Array.isArray(payload)) {
-    return { items: payload, meta: root?.meta || { total: payload.length } };
+    return { items: payload, meta: resolvedMeta || { total: payload.length } };
   }
 
   const items =
@@ -157,7 +159,7 @@ const normalizeCategoriesResponse = (response) => {
 
   return { 
     items: Array.isArray(items) ? items : [], 
-    meta: root?.meta || { total: items.length } 
+    meta: resolvedMeta || { total: items.length } 
   };
 };
 

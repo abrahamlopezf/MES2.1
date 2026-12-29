@@ -52,7 +52,7 @@ function getGloboRouteState(roll) {
 }
 
 async function requireConfiguredProcessArea(transaction) {
-  const query = { where: { code: 'GLOBO' } };
+  const query = { where: { code: { [Op.in]: ['GLOBO', 'LINER'] } } };
   if (transaction) query.transaction = transaction;
   const area = await Area.findOne(query);
   if (!area) throw Object.assign(new Error('No está configurada el área Liner/Globo.'), { statusCode: 500, code: 'PROCESS_AREA_NOT_CONFIGURED' });
@@ -165,7 +165,27 @@ class GloboService {
    */
   async getWipSummary(currentUser = null) {
     const allowCosts = canViewCosts(currentUser);
-    const globoArea = await requireConfiguredProcessArea();
+    const globoArea = await Area.findOne({ where: { code: { [Op.in]: ['GLOBO', 'LINER'] } } });
+    if (!globoArea) {
+      return {
+        area_configured: false,
+        rolls_in_floor: [],
+        rolls_in_transit: [],
+        recent_transformed: [],
+        warehouse_materials: [],
+        scrap_logs: [],
+        telares_scrap_observations: [],
+        scrap_summary: areaProcessScrapService.buildScrapSummary([], []),
+        metrics: {
+          rolls_in_floor_count: 0,
+          rolls_in_transit_count: 0,
+          total_fabric_meters: 0,
+          total_fabric_kg: 0,
+          total_materials_kg: 0,
+          total_wip_value: allowCosts ? 0 : null,
+        },
+      };
+    }
 
     // 1. Rollos en custodia de Globo (current_stage = 'GLOBO' o next_allowed_stage = 'GLOBO')
     const [rolls, pickedItems] = await Promise.all([ViajeroRoll.findAll({

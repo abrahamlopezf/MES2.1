@@ -39,13 +39,24 @@ function parseOptionalNumber(val, label) {
   return Number(n.toFixed(2));
 }
 
+function isUndefinedTableError(error) {
+  const code = error?.original?.code || error?.parent?.code || error?.code;
+  return code === '42P01';
+}
+
 class CorteCatalogService {
   async listCutParts({ includeInactive = false } = {}) {
     const where = includeInactive ? {} : { is_active: true };
-    const rows = await CutPartSpec.findAll({
-      where,
-      order: [['is_universal', 'DESC'], ['part_category', 'ASC'], ['code', 'ASC']],
-    });
+    let rows;
+    try {
+      rows = await CutPartSpec.findAll({
+        where,
+        order: [['is_universal', 'DESC'], ['part_category', 'ASC'], ['code', 'ASC']],
+      });
+    } catch (error) {
+      if (isUndefinedTableError(error)) return [];
+      throw error;
+    }
     return rows.map((r) => ({
       id: r.id,
       code: r.code,
@@ -109,17 +120,23 @@ class CorteCatalogService {
 
   async listBigBagModels({ includeInactive = false } = {}) {
     const where = includeInactive ? {} : { is_active: true };
-    const models = await BigBagModel.findAll({
-      where,
-      include: [
-        {
-          model: BigBagModelPart,
-          as: 'parts',
-          include: [{ model: CutPartSpec, as: 'partSpec' }],
-        },
-      ],
-      order: [['code', 'ASC']],
-    });
+    let models;
+    try {
+      models = await BigBagModel.findAll({
+        where,
+        include: [
+          {
+            model: BigBagModelPart,
+            as: 'parts',
+            include: [{ model: CutPartSpec, as: 'partSpec' }],
+          },
+        ],
+        order: [['code', 'ASC']],
+      });
+    } catch (error) {
+      if (isUndefinedTableError(error)) return [];
+      throw error;
+    }
 
     return models.map((m) => ({
       id: m.id,

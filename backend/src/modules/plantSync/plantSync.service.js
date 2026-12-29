@@ -142,7 +142,7 @@ class PlantSyncService {
       Formula.findAll({
         where: { is_active: true },
         order: [['code', 'ASC']],
-        attributes: ['id', 'code', 'name', 'color'],
+        attributes: ['id', 'code', 'name', 'allowed_extruders', 'extruder_assignment_mode'],
       }),
       PtiProduct.findAll({
         where: { is_active: true },
@@ -157,7 +157,7 @@ class PlantSyncService {
       Subarea.findAll({
         where: { is_active: true },
         order: [['name', 'ASC']],
-        attributes: ['id', 'code', 'name', 'area_id'],
+        attributes: ['id', 'nomenclature', 'name', 'area_id'],
       }),
       Loom.findAll({
         where: { is_active: true },
@@ -167,7 +167,7 @@ class PlantSyncService {
       ProductionBom.findAll({
         where: { is_active: true },
         order: [['code', 'ASC']],
-        attributes: ['id', 'code', 'name', 'product_kind', 'fabric_width_cm', 'ounces_yd2', 'grammage_g_per_m', 'subarea_id'],
+        attributes: ['id', 'code', 'name', 'product_kind', 'target_width_cm', 'ounces_yd2', 'target_weight_g_per_m', 'subarea_id'],
       }),
     ]);
 
@@ -595,10 +595,10 @@ class PlantSyncService {
         ? normalizedRoute[stageIdx + 1]
         : 'COMPLETADO';
 
-      const widthCm = Number(bom.fabric_width_cm) > 0 ? Number(bom.fabric_width_cm) : 100;
+      const widthCm = Number(bom.target_width_cm) > 0 ? Number(bom.target_width_cm) : 100;
       const ouncesYd2 = Number(bom.ounces_yd2) > 0 ? Number(bom.ounces_yd2) : null;
       let resolvedWeightKg = weight_kg != null && weight_kg !== '' ? Number(weight_kg) : null;
-      let grammageGPerM = Number(bom.grammage_g_per_m) > 0 ? Number(bom.grammage_g_per_m) : 0;
+      let grammageGPerM = Number(bom.target_weight_g_per_m) > 0 ? Number(bom.target_weight_g_per_m) : 0;
 
       if (resolvedWeightKg == null || !Number.isFinite(resolvedWeightKg) || resolvedWeightKg <= 0) {
         if (ouncesYd2 && widthCm) {
