@@ -6,7 +6,7 @@
  */
 const models = require('../../database/models');
 const { getAreaInventoryScope, hideCostsUnlessAuthorized } = require('./services/warehouse.helpers');
-const { getInventory, getAreaInventory, getMaterialLotes, getLoteDetails, changeLocation } = require('./services/warehouseInventory.service');
+const { getInventory, getAreaInventory, getMaterialLotes, getLoteDetails, changeLocation, getActiveTipoBaja } = require('./services/warehouseInventory.service');
 const { disposeLotes, requestDisposeLotes, getWasteRequest, resolveWasteRequest, getNextConsumptionOrderNumber: getNextConsumptionOrderNumberBase, consumeMaterials } = require('./services/warehouseDispatch.service');
 const { manualEntry } = require('./services/warehouseReception.service');
 const { getDashboardMetrics, getMermaScrapReport, getMermaScrapDetails, getLowStockReport } = require('./services/warehouseAnalytics.service');
@@ -32,4 +32,5 @@ module.exports = {
   requestDisposeLotes,
   getWasteRequest,
   resolveWasteRequest,
+  getActiveTipoBaja,
 };

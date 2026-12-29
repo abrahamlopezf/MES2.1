@@ -6,7 +6,9 @@ const { getActiveEquivalentMaterialIdsByName } = require('../../materials/materi
 const { sequelize, Inventory, Material, Lote, User, Ranking, MaterialUnit, MaterialConsumption } = require('../../../database/models');
 const { throwHttpError, canViewCosts, getUserAreaId, isAdmin } = require('../../../shared/security/accessRules');
 const inventoryDomainService = require('../inventoryDomain.service');
-const { hideCostsUnlessAuthorized, getAreaInventoryScope, applyMaterialCatalogFilters } = require('./warehouse.helpers');
+const {
+  hideCostsUnlessAuthorized, getAreaInventoryScope, applyMaterialCatalogFilters, parseIntList, parseUuidList,
+} = require('./warehouse.helpers');
 
 const getInventory = async (query = {}, currentUser) => {
   const { material_id } = query;
@@ -419,10 +421,16 @@ const changeLocation = async (payload, currentUser) => {
 };
 
 
+const getActiveTipoBaja = async () => {
+  const { TipoBaja } = require('../../../database/models');
+  return TipoBaja.findAll({ where: { is_active: true }, order: [['id', 'ASC']] });
+};
+
 module.exports = {
   getInventory,
   getAreaInventory,
   getMaterialLotes,
   getLoteDetails,
   changeLocation,
+  getActiveTipoBaja,
 };

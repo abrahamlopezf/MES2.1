@@ -253,6 +253,26 @@ export const LaminadoCatalogPage: React.FC = () => {
     }));
   };
 
+  const handleLoadOfficialLaminadoFormula = () => {
+    const findMatch = (keywords: string[]) =>
+      recipeMaterialGroups.find((mat: any) => {
+        const normalized = normalizeMaterialName(mat.name);
+        return keywords.some((kw) => normalized.includes(kw));
+      });
+    const pp = findMatch(['POLIPROPILENO', 'PP ']);
+    const pe = findMatch(['POLIETILENO', 'PE ']);
+    const preset: MaterialItemDraft[] = [
+      { material_id: pp ? Number(pp.id) : '', quantity: 75, unit: 'KG', notes: 'Fórmula oficial Laminado: Polipropileno 75% (±5%)' },
+      { material_id: pe ? Number(pe.id) : '', quantity: 25, unit: 'KG', notes: 'Fórmula oficial Laminado: Polietileno 25% (±5%)' },
+    ];
+    setFormData((prev) => ({
+      ...prev,
+      standard_waste_percentage: prev.standard_waste_percentage === '' ? 5 : prev.standard_waste_percentage,
+      materials: preset,
+    }));
+    toast.success('Fórmula base oficial de Laminado (75% PP / 25% PE) cargada. Puedes editar materiales y cantidades libremente.');
+  };
+
   const handleRemoveMaterialRow = (index: number) => {
     setFormData((prev) => ({
       ...prev,
@@ -822,20 +842,31 @@ export const LaminadoCatalogPage: React.FC = () => {
 
                 {/* 4. Insumos de Almacén Requeridos */}
                 <div className="p-3.5 rounded-xl border border-purple-500/30 bg-purple-500/5 space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="text-sm font-black uppercase text-purple-400 tracking-wider flex items-center gap-1.5">
                       <Sliders className="h-4 w-4" />
                       Materiales de Almacén (consumo para los metros estándar)
                     </h4>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleAddMaterialRow}
-                      className="min-h-11 px-3 text-sm bg-purple-600 hover:bg-purple-700 text-white"
-                    >
-                      <Plus className="h-3.5 w-3.5 mr-1" />
-                      Agregar Insumo
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleLoadOfficialLaminadoFormula}
+                        className="min-h-11 px-3 text-xs sm:text-sm border-purple-500/50 text-purple-300 hover:bg-purple-500/20"
+                      >
+                        Cargar Fórmula Base (75/25)
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleAddMaterialRow}
+                        className="min-h-11 px-3 text-sm bg-purple-600 hover:bg-purple-700 text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5 mr-1" />
+                        Agregar Insumo
+                      </Button>
+                    </div>
                   </div>
                   <p className="text-xs text-slate-400">Selecciona cualquier material activo de Almacén que se mida en KG —resina, carbonato, aditivo u otro— e indica cuánto consume para los {formData.standard_output_meters || 'metros estándar'} m definidos. El sistema escala esa cantidad según los metros procesados.</p>
 

@@ -6,7 +6,9 @@ const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
   testDir: __dirname,
-  testMatch: 'qa-accounts.spec.cjs',
+  testMatch: process.env.TRACEFLOW_QA_MODULE_NAVIGATION === '1'
+    ? 'qa-module-navigation.spec.cjs'
+    : 'qa-accounts.spec.cjs',
   outputDir: path.join(os.tmpdir(), 'traceflow-qa-auth-results'),
   fullyParallel: false,
   workers: 1,

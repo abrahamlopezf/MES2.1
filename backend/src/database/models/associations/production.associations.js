@@ -86,6 +86,19 @@ function applyProductionAssociations(db) {
   db.TelaresScrapObservation.belongsTo(db.QrCode, { foreignKey: 'source_qr_code_id', as: 'sourceQr' });
   db.TelaresScrapObservation.belongsTo(db.Area, { foreignKey: 'detecting_area_id', as: 'detectingArea' });
   db.TelaresScrapObservation.belongsTo(db.User, { foreignKey: 'recorded_by', as: 'recorder' });
+
+  // Corte Catalogs (Piezas & BigBag Models BOM) & QR Bundles
+  db.BigBagModel.hasMany(db.BigBagModelPart, { foreignKey: 'bigbag_model_id', as: 'parts' });
+  db.BigBagModelPart.belongsTo(db.BigBagModel, { foreignKey: 'bigbag_model_id', as: 'model' });
+  db.BigBagModelPart.belongsTo(db.CutPartSpec, { foreignKey: 'cut_part_spec_id', as: 'partSpec' });
+  db.CutPartSpec.hasMany(db.BigBagModelPart, { foreignKey: 'cut_part_spec_id', as: 'modelUsages' });
+
+  db.CorteBundle.belongsTo(db.CutPartSpec, { foreignKey: 'cut_part_spec_id', as: 'partSpec' });
+  db.CorteBundle.belongsTo(db.BigBagModel, { foreignKey: 'bigbag_model_id', as: 'bigBagModel' });
+  db.CorteBundle.belongsTo(db.ViajeroRoll, { foreignKey: 'source_roll_id', as: 'sourceRoll' });
+  db.CorteBundle.belongsTo(db.QrCode, { foreignKey: 'virgin_qr_code_id', as: 'identityQr' });
+  db.CorteBundle.belongsTo(db.User, { foreignKey: 'operator_id', as: 'operator' });
+  db.ViajeroRoll.hasMany(db.CorteBundle, { foreignKey: 'source_roll_id', as: 'corteBundles' });
 }
 
 module.exports = { applyProductionAssociations };

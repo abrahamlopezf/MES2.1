@@ -127,8 +127,10 @@ const menuGroups = [
     hiddenRoles: ["ADMIN_ALM", "WAREHOUSEMAN", "ADMIN_EXT", "ADMIN_EXTRUSION"],
     isGroup: true,
     children: [
-      { label: "Catálogo de Laminado", path: "/laminado/catalogos", icon: "menu_book", permission: "", allowedRoles: ["ADMIN_LAMINADO"] },
-      { label: "Estación de Laminado", path: "/production/laminado", icon: "layers", permission: "", allowedRoles: ["ADMIN_LAMINADO", "SUPERVISOR_LAMINADO", "OPERADOR_LAMINADO"] },
+      { label: "Catálogo de Laminado", path: "/laminado/catalogos", icon: "menu_book", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO"] },
+      { label: "Estación de Laminado", path: "/production/laminado", icon: "layers", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO", "OPERADOR_LAMINADO"] },
+      { label: "Inventario WIP Laminado", path: "/laminado/wip", icon: "inventory_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO", "OPERADOR_LAMINADO"] },
+      { label: "Solicitud de QRs", path: "/identity/requests", icon: "qr_code_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO"] },
       { label: "Órdenes de Consumo (ODC)", path: "/warehouse/orders?area_id=4&area_name=Laminado", icon: "assignment", permission: "" }
     ]
   },
@@ -139,7 +141,10 @@ const menuGroups = [
     allowedRoles: ["ADMIN_CORTE", "SUPERVISOR_CORTE", "OPERADOR_CORTE"],
     isGroup: true,
     children: [
-      { label: "Solicitudes a Laminado", path: "/corte/laminado-orders", icon: "assignment", permission: "" }
+      { label: "Estación de Corte (QR)", path: "/corte/estacion", icon: "content_cut", permission: "" },
+      { label: "Solicitudes a Laminado / Liner", path: "/corte/laminado-orders", icon: "assignment", permission: "" },
+      { label: "Catálogos (Piezas y BigBag)", path: "/corte/catalogos", icon: "menu_book", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_CORTE", "SUPERVISOR_CORTE"] },
+      { label: "Solicitud de QRs", path: "/identity/requests", icon: "qr_code_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_CORTE", "SUPERVISOR_CORTE", "OPERADOR_CORTE"] }
     ]
   },
   {
@@ -150,8 +155,10 @@ const menuGroups = [
     hiddenRoles: ["ADMIN_ALM", "WAREHOUSEMAN", "ADMIN_EXT", "ADMIN_EXTRUSION", "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO", "OPERADOR_LAMINADO"],
     isGroup: true,
     children: [
-      { label: "Catálogo de Globo", path: "/globo/catalogos", icon: "menu_book", permission: "", allowedRoles: ["ADMIN_GLOBO"] },
-      { label: "Estación de Globo", path: "/production/globo", icon: "air", permission: "", allowedRoles: ["ADMIN_GLOBO", "SUPERVISOR_GLOBO", "OPERADOR_GLOBO"] },
+      { label: "Catálogo de Globo / Liner", path: "/globo/catalogos", icon: "menu_book", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_GLOBO", "SUPERVISOR_GLOBO"] },
+      { label: "Estación de Globo / Liner", path: "/production/globo", icon: "air", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_GLOBO", "SUPERVISOR_GLOBO", "OPERADOR_GLOBO"] },
+      { label: "Inventario WIP Globo", path: "/globo/wip", icon: "inventory_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_GLOBO", "SUPERVISOR_GLOBO", "OPERADOR_GLOBO"] },
+      { label: "Solicitud de QRs", path: "/identity/requests", icon: "qr_code_2", permission: "", allowedRoles: ["SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN", "ADMIN_GLOBO", "SUPERVISOR_GLOBO"] },
       { label: "Órdenes de Consumo (ODC)", path: "/warehouse/orders?area_id=5&area_name=Globo", icon: "assignment", permission: "" }
     ]
   },
@@ -163,7 +170,8 @@ const menuGroups = [
     allowedRoles: [
       "SUPERADMIN", "ADMIN_GRAL", "ADMIN_GENERAL", "ADMIN",
       "ADMIN_EXT", "ADMIN_EXTRUSION", "SUPERVISOR_EXT", "SUPERVISOR_EXTRUSION",
-      "ADMIN_TELARES", "ADMIN_TEL", "SUPERVISOR_TELARES", "SUPERVISOR_TEL"
+      "ADMIN_TELARES", "ADMIN_TEL", "SUPERVISOR_TELARES", "SUPERVISOR_TEL",
+      "ADMIN_LAMINADO", "SUPERVISOR_LAMINADO", "ADMIN_GLOBO", "SUPERVISOR_GLOBO"
     ],
   },
   {

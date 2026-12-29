@@ -143,18 +143,20 @@ const createPreparation = async (payload, currentUser) => {
           }, { transaction });
         }
 
-        await MaterialStockMovement.create({
-          material_id: sourceTraceable.material_id,
-          material_lot_id: lotId,
-          movement_type: MATERIAL_MOVEMENT_TYPE.SALIDA_PROCESO,
-          source: MATERIAL_MOVEMENT_SOURCE.PROCESO,
-          quantity: input.quantity,
-          unit: sourceTraceable.unit,
-          balance_before: stockBalanceBefore,
-          balance_after: stockBalanceAfter,
-          notes: `Consumo para preparación ${folio}`,
-          created_by: currentUser.id,
-        }, { transaction });
+        if (MaterialStockMovement) {
+          await MaterialStockMovement.create({
+            material_id: sourceTraceable.material_id,
+            material_lot_id: lotId,
+            movement_type: 'SALIDA_PROCESO',
+            source: 'PROCESO',
+            quantity: input.quantity,
+            unit: sourceTraceable.unit,
+            balance_before: stockBalanceBefore,
+            balance_after: stockBalanceAfter,
+            notes: `Consumo para preparación ${folio}`,
+            created_by: currentUser.id,
+          }, { transaction });
+        }
       }
 
       // Trazabilidad Movimiento

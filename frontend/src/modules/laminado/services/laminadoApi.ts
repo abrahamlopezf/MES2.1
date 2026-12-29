@@ -82,4 +82,9 @@ export const laminadoApi = {
     });
     return res.data;
   },
+
+  weighScrapLog: async (id: number, payload: { scrap_weight_kg: number; reason?: string; notes?: string }) => {
+    const res = await axiosClient.patch(`/laminado/wip/scrap-logs/${id}/weigh`, payload);
+    return res.data;
+  },
 };
