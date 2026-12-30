@@ -1,5 +1,13 @@
 import axiosClient from './axiosClient';
 
+export type CutPartOptionalMaterial = {
+  material_id: number;
+  material_name?: string | null;
+  quantity_per_bundle: number;
+  unit: string;
+  notes?: string | null;
+};
+
 export type CutPartSpec = {
   id: number;
   code: string;
@@ -11,8 +19,43 @@ export type CutPartSpec = {
   length_cm: number | null;
   tolerance_cm: number | null;
   default_bundle_size: number;
+  destination_area_code?: string;
+  optional_materials?: CutPartOptionalMaterial[];
   notes: string | null;
   is_active: boolean;
+};
+
+export type CorteWarehouseWipResponse = {
+  area_configured: boolean;
+  area_id?: number;
+  warehouse_materials: Array<{
+    id: number;
+    qr_code: string | null;
+    material_id: number | null;
+    internal_code: string | null;
+    name: string;
+    quantity_current: number;
+    unit: string;
+    status: string;
+    reference_folio: string | null;
+    updated_at: string;
+  }>;
+  recent_odcs: Array<{
+    id: number;
+    order_number: string;
+    status: string;
+    notes: string | null;
+    requester: string;
+    created_at: string;
+    items: Array<{
+      id: number;
+      material_id: number;
+      material_name: string;
+      internal_code: string | null;
+      quantity_requested: number;
+      quantity_delivered: number;
+    }>;
+  }>;
 };
 
 export type BigBagModelPart = {
@@ -88,6 +131,9 @@ export const corteApi = {
   updateCutPart: async (id: number, payload: Partial<CutPartSpec>) =>
     (await axiosClient.put(`/corte/catalogs/parts/${id}`, payload)).data?.data,
 
+  toggleCutPart: async (id: number) =>
+    (await axiosClient.patch(`/corte/catalogs/parts/${id}/toggle`)).data?.data,
+
   listBigBagModels: async (includeInactive = false): Promise<BigBagModel[]> =>
     (await axiosClient.get('/corte/catalogs/bigbag-models', { params: { include_inactive: includeInactive } })).data?.data ?? [],
 
@@ -96,6 +142,18 @@ export const corteApi = {
 
   updateBigBagModel: async (id: number, payload: Partial<BigBagModel>) =>
     (await axiosClient.put(`/corte/catalogs/bigbag-models/${id}`, payload)).data?.data,
+
+  toggleBigBagModel: async (id: number) =>
+    (await axiosClient.patch(`/corte/catalogs/bigbag-models/${id}/toggle`)).data?.data,
+
+  getWarehouseWip: async (): Promise<CorteWarehouseWipResponse> =>
+    (await axiosClient.get('/corte/warehouse-wip')).data?.data ?? { area_configured: false, warehouse_materials: [], recent_odcs: [] },
+
+  createCorteOdc: async (payload: {
+    items: Array<{ material_id: number; quantity: number }>;
+    notes?: string;
+    cut_part_code?: string | null;
+  }) => (await axiosClient.post('/corte/wip/create-odc', payload)).data?.data,
 
   listBundles: async (): Promise<CorteBundle[]> =>
     (await axiosClient.get('/corte/bundles')).data?.data ?? [],
