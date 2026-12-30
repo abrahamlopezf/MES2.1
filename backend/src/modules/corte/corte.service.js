@@ -5,9 +5,11 @@ const { Op } = require('sequelize');
 const {
   sequelize, ViajeroRoll, ViajeroRoutingLog, CorteLaminadoOrder,
   CorteLaminadoOrderItem, ProductionBom, Loom, User, Area, QrCode,
-  TraceableItem, TraceabilityMovement,
+  TraceableItem, TraceabilityMovement, Material, ConsumptionOrder,
+  ConsumptionOrderItem,
   LaminadoSpecification, GloboSpecification,
 } = require('../../database/models');
+const consumptionOrderService = require('../warehouse/consumptionOrder.service');
 const normalizeViajeroQr = require('../../shared/utils/normalizeViajeroQr');
 const rollTransformation = require('../wip/rollTransformation');
 const {
@@ -711,6 +713,130 @@ class CorteService {
       }, { transaction });
       return { success: true, order_id: order.id, order_number: order.order_number, order_status: order.status, destination_area_code: requestedDestination, roll: toRollSummary(roll), message: `${roll.roll_code} recibido en WIP de ${requestedDestination}. Escanea su QR nuevamente al iniciar el proceso.` };
     });
+  }
+
+  async getWarehouseWip() {
+    const corteArea = await Area.findOne({ where: { code: 'CORTE' } });
+    if (!corteArea) return { area_configured: false, warehouse_materials: [], recent_odcs: [] };
+
+    const [items, orders] = await Promise.all([
+      TraceableItem.findAll({
+        where: {
+          current_area_id: corteArea.id,
+          item_type: { [Op.in]: ['RAW_MATERIAL_LOT', 'PROCESS_INPUT'] },
+          status: { [Op.in]: ['DISPONIBLE', 'RECIBIDO', 'EN_PROCESO'] },
+          quantity_current: { [Op.gt]: 0 },
+        },
+        include: [
+          { model: Material, as: 'material', attributes: ['id', 'internal_code', 'name'], required: false },
+          { model: QrCode, as: 'qr_code', attributes: ['id', 'qr_code'], required: false },
+        ],
+        order: [['updated_at', 'DESC']],
+        limit: 100,
+      }),
+      ConsumptionOrder.findAll({
+        where: { requesting_area_id: corteArea.id },
+        include: [
+          { model: User, as: 'requester', attributes: ['id', 'first_name', 'last_name', 'username'], required: false },
+          {
+            model: ConsumptionOrderItem,
+            as: 'items',
+            include: [{ model: Material, as: 'material', attributes: ['id', 'internal_code', 'name'], required: false }],
+            required: false,
+          },
+        ],
+        order: [['created_at', 'DESC']],
+        limit: 30,
+      }),
+    ]);
+
+    return {
+      area_configured: true,
+      area_id: corteArea.id,
+      warehouse_materials: items.map((it) => ({
+        id: it.id,
+        qr_code: it.qr_code?.qr_code || null,
+        material_id: it.material_id,
+        internal_code: it.material?.internal_code || null,
+        name: it.material?.name || it.product_name || 'Insumo',
+        quantity_current: Number(it.quantity_current || 0),
+        unit: it.unit || 'KG',
+        status: it.status,
+        reference_folio: it.reference_folio || null,
+        updated_at: it.updated_at,
+      })),
+      recent_odcs: orders.map((ord) => ({
+        id: ord.id,
+        order_number: ord.order_number,
+        status: ord.status,
+        notes: ord.notes || null,
+        requester: ord.requester
+          ? `${ord.requester.first_name || ''} ${ord.requester.last_name || ''}`.trim() || ord.requester.username
+          : '—',
+        created_at: ord.created_at,
+        items: (ord.items || []).map((line) => ({
+          id: line.id,
+          material_id: line.material_id,
+          material_name: line.material?.name || `Material #${line.material_id}`,
+          internal_code: line.material?.internal_code || null,
+          quantity_requested: Number(line.quantity_requested || line.quantity || 0),
+          quantity_delivered: Number(line.quantity_delivered || 0),
+        })),
+      })),
+    };
+  }
+
+  async createCorteOdc({ items = [], userId, notes = '', cutPartCode = null }) {
+    const corteArea = await Area.findOne({ where: { code: 'CORTE' } });
+    if (!corteArea) throw httpError(409, 'No está configurada el área de Corte para solicitar ODC a Almacén.');
+    if (!Array.isArray(items) || items.length === 0) {
+      throw httpError(400, 'Agrega al menos un material de Almacén con cantidad mayor a 0 para generar la ODC.');
+    }
+
+    const consolidated = new Map();
+    for (const row of items) {
+      const materialId = Number(row?.material_id);
+      const quantity = Number(row?.quantity);
+      if (!Number.isInteger(materialId) || materialId <= 0 || !Number.isFinite(quantity) || quantity <= 0) {
+        throw httpError(400, 'Cada material solicitado debe pertenecer al catálogo y tener una cantidad mayor a 0.');
+      }
+      const material = await Material.findByPk(materialId);
+      if (!material || material.is_active === false) {
+        throw httpError(400, `El material ${materialId} no existe o está inactivo en Almacén.`);
+      }
+      consolidated.set(materialId, Number(((consolidated.get(materialId) || 0) + quantity).toFixed(3)));
+    }
+
+    const orderItems = [...consolidated].map(([material_id, quantity]) => ({ material_id, quantity }));
+    const orderNotes = String(notes || '').trim()
+      || (cutPartCode ? `ODC solicitada desde Corte para pieza ${cutPartCode}` : 'ODC de insumos solicitada desde Estación de Corte');
+
+    let order;
+    try {
+      order = await consumptionOrderService.createOrder({
+        requested_by: userId,
+        requesting_area_id: corteArea.id,
+        items: orderItems,
+        notes: orderNotes,
+      });
+    } catch (error) {
+      if (!error.statusCode && error.name === 'Error') {
+        error.statusCode = 409;
+      }
+      throw error;
+    }
+
+    return {
+      success: true,
+      order: {
+        id: order.id,
+        order_number: order.order_number,
+        status: order.status,
+        requested_by: order.requested_by,
+        notes: order.notes,
+      },
+      message: `Orden de Consumo ${order.order_number} generada exitosamente desde Corte hacia Almacén.`,
+    };
   }
 }
 

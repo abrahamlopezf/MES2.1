@@ -13,6 +13,8 @@ module.exports = {
       length_cm: { type: Sequelize.DECIMAL(10, 2), allowNull: true },
       tolerance_cm: { type: Sequelize.DECIMAL(6, 2), allowNull: true },
       default_bundle_size: { type: Sequelize.INTEGER, allowNull: false, defaultValue: 50 },
+      destination_area_code: { type: Sequelize.STRING(40), allowNull: false, defaultValue: 'CONFECCION' },
+      optional_materials: { type: Sequelize.JSONB, allowNull: false, defaultValue: [] },
       notes: { type: Sequelize.TEXT, allowNull: true },
       is_active: { type: Sequelize.BOOLEAN, allowNull: false, defaultValue: true },
       created_by: { type: Sequelize.INTEGER, allowNull: true, references: { model: 'users', key: 'id' } },

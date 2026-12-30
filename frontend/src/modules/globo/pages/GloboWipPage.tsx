@@ -39,7 +39,7 @@ export const GloboWipPage: React.FC = () => {
   const allowCosts = canViewCosts(user);
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'rolls' | 'warehouse' | 'incoming' | 'history' | 'scrap'>('rolls');
+  const [activeTab, setActiveTab] = useState<'rolls' | 'warehouse' | 'incoming' | 'corteOrders' | 'history' | 'scrap'>('rolls');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRollForPreparation, setSelectedRollForPreparation] = useState<any | null>(null);
   const [isScanModalOpen, setIsScanModalOpen] = useState(false);
@@ -237,6 +237,20 @@ export const GloboWipPage: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('corteOrders')}
+            className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${
+              activeTab === 'corteOrders'
+                ? 'bg-blue-600 text-white shadow-md'
+                : isDark
+                ? 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                : 'bg-white text-slate-700 hover:bg-slate-100 border'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            Órdenes de Corte (FIFO)
+          </button>
+
+          <button
             onClick={() => setActiveTab('history')}
             className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${
               activeTab === 'history'
@@ -268,6 +282,8 @@ export const GloboWipPage: React.FC = () => {
       {/* Content for Tabs */}
       {isLoading ? (
         <div className="text-center py-16 text-slate-500">Cargando inventario WIP de Globo...</div>
+      ) : activeTab === 'corteOrders' ? (
+        <CorteProcessPickupPanel area="GLOBO" onReceived={() => { refetch(); }} />
       ) : activeTab === 'rolls' ? (
         /* TAB 1: Rollos en Piso Globo */
         filteredRolls.length === 0 ? (

@@ -201,3 +201,93 @@ test('CorteBundleService crea 1 QR por atado de N piezas, calcula remanente y re
     models.AreaProcessScrapLog.create = orig.scrapCreate;
   }
 });
+
+
+test('requireCorteOrProcess autoriza a operadores de Globo, Laminado y Corte y bloquea otros roles', () => {
+  const { requireCorteOrProcess } = require('./corte.access');
+  for (const role of ['OPERADOR_GLOBO', 'ADMIN_LAMINADO', 'ADMIN_CORTE', 'SUPERADMIN']) {
+    let passed = false;
+    requireCorteOrProcess({ user: { role: { code: role } } }, { status: () => ({ json: () => {} }) }, () => { passed = true; });
+    assert.equal(passed, true, `Rol ${role} debe pasar requireCorteOrProcess`);
+  }
+  let blockedStatus = null;
+  requireCorteOrProcess(
+    { user: { role: { code: 'WAREHOUSEMAN' } } },
+    { status: (s) => ({ json: () => { blockedStatus = s; } }) },
+    () => { assert.fail('WAREHOUSEMAN no debe pasar requireCorteOrProcess'); },
+  );
+  assert.equal(blockedStatus, 403);
+});
+
+test('corteCatalog.saveCutPart valida destination_area_code e insumos opcionales de Almacén', async () => {
+  const catalogService = require('./services/corteCatalog.service');
+  const origCreate = models.CutPartSpec.create;
+  let captured = null;
+  try {
+    models.CutPartSpec.create = async (payload) => { captured = payload; return { id: 99, ...payload }; };
+    await catalogService.saveCutPart({
+      code: 'VALV-ESP-01',
+      name: 'Válvula Especial con Hilo',
+      part_category: 'VALVULA_CARGA',
+      destination_area_code: 'impresion',
+      optional_materials: [
+        { material_id: 12, material_name: 'Hilo Polipropileno', quantity_per_bundle: 0.5, unit: 'kg' },
+      ],
+    }, 1);
+    assert.equal(captured.destination_area_code, 'IMPRESION');
+    assert.equal(captured.optional_materials.length, 1);
+    assert.equal(captured.optional_materials[0].unit, 'KG');
+
+    await assert.rejects(
+      () => catalogService.saveCutPart({
+        code: 'VALV-DUP',
+        name: 'Duplicado',
+        optional_materials: [
+          { material_id: 12, quantity_per_bundle: 1, unit: 'KG' },
+          { material_id: 12, quantity_per_bundle: 2, unit: 'KG' },
+        ],
+      }, 1),
+      /No repitas el mismo material/,
+    );
+  } finally {
+    models.CutPartSpec.create = origCreate;
+  }
+});
+
+test('corteService.createCorteOdc valida insumos vacíos y genera ODC real hacia Almacén', async () => {
+  const corteService = require('./corte.service');
+  const consumptionOrderService = require('../warehouse/consumptionOrder.service');
+  const orig = {
+    areaFindOne: models.Area.findOne,
+    matFindByPk: models.Material.findByPk,
+    createOrder: consumptionOrderService.createOrder,
+  };
+  let createdOrderPayload = null;
+  try {
+    models.Area.findOne = async () => ({ id: 6, code: 'CORTE' });
+    models.Material.findByPk = async (id) => ({ id, is_active: true, name: `Mat ${id}` });
+    consumptionOrderService.createOrder = async (payload) => {
+      createdOrderPayload = payload;
+      return { id: 501, order_number: 'ODC-CORTE-001', status: 'PENDIENTE', requested_by: payload.requested_by, notes: payload.notes };
+    };
+
+    await assert.rejects(
+      () => corteService.createCorteOdc({ items: [], userId: 7 }),
+      /Agrega al menos un material/,
+    );
+
+    const res = await corteService.createCorteOdc({
+      items: [{ material_id: 5, quantity: 2 }, { material_id: 5, quantity: 1.5 }],
+      userId: 7,
+      cutPartCode: 'VALV-ESP-01',
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.order.order_number, 'ODC-CORTE-001');
+    assert.deepEqual(createdOrderPayload.items, [{ material_id: 5, quantity: 3.5 }]);
+    assert.equal(createdOrderPayload.requesting_area_id, 6);
+  } finally {
+    models.Area.findOne = orig.areaFindOne;
+    models.Material.findByPk = orig.matFindByPk;
+    consumptionOrderService.createOrder = orig.createOrder;
+  }
+});
