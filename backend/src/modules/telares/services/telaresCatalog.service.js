@@ -317,21 +317,50 @@ class TelaresCatalogService {
   }
 
   async getAvailablePtiRacks() {
-    return PtiRack.findAll({
-      where: {
-        current_quantity: { [Op.gt]: 0 },
-        custody_shift_session_id: null,
-        [Op.or]: [{ destination_route: null }, { destination_route: { [Op.in]: ['TELARES_ROLLO', 'TELARES_BANDA'] } }],
-      },
-      attributes: ['id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id', 'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'tare_weight_kg', 'weighed_gross_weight_kg', 'weighed_material_net_weight_kg', 'weighed_quantity_spools', 'weighed_at', 'created_at'],
-      include: [{
-        model: PtiProduct,
-        as: 'currentPtiProduct',
-        attributes: ['id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'unit_weight_kg', 'empty_spool_weight_kg', 'unit_weight_includes_spool_tare', 'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code'],
-        required: false,
-      }],
-      order: [['created_at', 'ASC'], ['id', 'ASC']],
-    }).then((racks) => racks.filter(isRackAuthorizedForTelares).map((rack) => {
+    const where = {
+      current_quantity: { [Op.gt]: 0 },
+      custody_shift_session_id: null,
+      [Op.or]: [{ destination_route: null }, { destination_route: { [Op.in]: ['TELARES_ROLLO', 'TELARES_BANDA'] } }],
+    };
+    const baseRackAttributes = [
+      'id', 'rack_code', 'qr_code', 'current_quantity', 'current_pti_type_id', 'current_pti_product_id',
+      'destination_subarea_id', 'destination_route', 'status', 'container_type', 'unit_weight_kg', 'tare_weight_kg', 'created_at',
+    ];
+    const baseProductAttributes = [
+      'id', 'code', 'name', 'color', 'denier', 'tape_width_mm', 'unit_weight_kg',
+      'extrusion_machine_number', 'extrusion_machine_id', 'telares_subarea_code',
+    ];
+
+    let racks;
+    try {
+      racks = await PtiRack.findAll({
+        where,
+        attributes: [...baseRackAttributes, 'weighed_gross_weight_kg', 'weighed_material_net_weight_kg', 'weighed_quantity_spools', 'weighed_at'],
+        include: [{
+          model: PtiProduct,
+          as: 'currentPtiProduct',
+          attributes: [...baseProductAttributes, 'empty_spool_weight_kg', 'unit_weight_includes_spool_tare'],
+          required: false,
+        }],
+        order: [['created_at', 'ASC'], ['id', 'ASC']],
+      });
+    } catch (err) {
+      const pgCode = err?.original?.code || err?.parent?.code || err?.code;
+      if (String(pgCode) !== '42703') throw err;
+      racks = await PtiRack.findAll({
+        where,
+        attributes: baseRackAttributes,
+        include: [{
+          model: PtiProduct,
+          as: 'currentPtiProduct',
+          attributes: baseProductAttributes,
+          required: false,
+        }],
+        order: [['created_at', 'ASC'], ['id', 'ASC']],
+      });
+    }
+
+    return racks.filter(isRackAuthorizedForTelares).map((rack) => {
       const plain = rack.toJSON();
       let profile = { configured: false, netUnitWeightKg: null };
       try {
@@ -360,7 +389,7 @@ class TelaresCatalogService {
           ? { ...plain.currentPtiProduct, net_unit_weight_kg: profile.configured ? Number(profile.netUnitWeightKg) : null }
           : null,
       };
-    }));
+    });
   }
 
   async setPtiTransferMode(mode, userId = null) {
