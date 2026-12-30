@@ -104,14 +104,17 @@ const claimOptionalVirginQr = async ({ rawQr, fallbackPrefix, targetStatus, area
     throw httpError(`El QR "${normalized}" no existe en el sistema. Genera/imprime un QR virgen o deja el campo vacío para folio inicial.`, 404, 'QR_NOT_FOUND');
   }
 
-  const reusableStatuses = new Set(['VIRGEN', 'GENERATED', 'AVAILABLE', 'ASIGNADO_AREA', 'DISPONIBLE']);
+  const reusableStatuses = new Set(['UNASSIGNED', 'ASSIGNED', 'VIRGEN', 'GENERATED', 'AVAILABLE', 'ASIGNADO_AREA', 'DISPONIBLE']);
   if (!reusableStatuses.has(String(qrRecord.status || '').toUpperCase())) {
     throw httpError(`El QR "${normalized}" ya está en uso (estado: ${qrRecord.status}). Escanea un QR virgen disponible.`, 409, 'QR_ALREADY_USED');
   }
 
   await qrRecord.update({
-    status: targetStatus,
+    status: targetStatus === 'IN_WIP' ? 'ACTIVE' : targetStatus,
     assigned_area_id: areaId || qrRecord.assigned_area_id,
+    current_area_id: areaId || qrRecord.current_area_id,
+    used_by: userId || qrRecord.used_by,
+    used_at: new Date(),
     is_active: true,
   }, { transaction });
 
@@ -275,7 +278,7 @@ class PlantSyncService {
       if (claimed.qrRecord && extrusionArea) {
         const traceable = await TraceableItem.create({
           qr_code_id: claimed.qrRecord.id,
-          item_type: 'PTI_RACK',
+          item_type: 'INTERMEDIATE_PRODUCT',
           material_id: ptiProduct.material_id || null,
           product_name: ptiProduct.name,
           origin_area_id: extrusionArea.id,
@@ -285,13 +288,14 @@ class PlantSyncService {
           unit: netKg != null ? 'KG' : 'BOBINAS',
           status: 'DISPONIBLE',
           reference_folio: rack.rack_code,
+          metadata: { source: 'PLANT_INITIAL_SYNC', entity: 'PTI_RACK', pti_product_id: ptiProduct.id },
           created_by: user.id,
         }, { transaction });
 
         await TraceabilityMovement.create({
           traceable_item_id: traceable.id,
           qr_code_id: claimed.qrRecord.id,
-          movement_type: 'APERTURA_INICIAL',
+          movement_type: 'AJUSTE_ENTRADA',
           from_area_id: null,
           to_area_id: extrusionArea.id,
           quantity: netKg != null ? netKg : qty,
@@ -659,15 +663,18 @@ class PlantSyncService {
         viajero_roll_id: roll.id,
         from_stage: 'ARRANQUE_INICIAL',
         to_stage: stage,
+        action: 'PLANT_INITIAL_SYNC',
+        meters_out: metersNum,
+        weight_out_kg: resolvedWeightKg,
         operator_id: user.id,
         area_id: targetArea?.id || null,
         notes: notes || 'Sincronización inicial de rollo/banda en piso.',
       }, { transaction });
 
       if (claimed.qrRecord && targetArea) {
-        await TraceableItem.create({
+        const traceable = await TraceableItem.create({
           qr_code_id: claimed.qrRecord.id,
-          item_type: 'VIAJERO_ROLL',
+          item_type: 'INTERMEDIATE_PRODUCT',
           product_name: bom.name,
           origin_area_id: targetArea.id,
           current_area_id: targetArea.id,
@@ -676,7 +683,23 @@ class PlantSyncService {
           unit: 'KG',
           status: 'DISPONIBLE',
           reference_folio: roll.roll_code,
+          metadata: { source: 'PLANT_INITIAL_SYNC', entity: 'VIAJERO_ROLL', roll_id: roll.id, bom_id: bom.id },
           created_by: user.id,
+        }, { transaction });
+
+        await TraceabilityMovement.create({
+          traceable_item_id: traceable.id,
+          qr_code_id: claimed.qrRecord.id,
+          movement_type: 'GENERACION_INTERMEDIA',
+          from_area_id: null,
+          to_area_id: targetArea.id,
+          quantity: resolvedWeightKg,
+          unit: 'KG',
+          balance_after: resolvedWeightKg,
+          reference_folio: roll.roll_code,
+          performed_by: user.id,
+          notes: notes || 'Registro inicial de rollo/banda tejido en piso.',
+          metadata: { source: 'PLANT_INITIAL_SYNC', roll_id: roll.id, meters: metersNum, stage },
         }, { transaction });
       }
 
