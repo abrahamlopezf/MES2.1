@@ -4,6 +4,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { test, expect } = require('@playwright/test');
 const { loadSyntheticAccounts } = require('./credential-parser.cjs');
+const { collectHttp } = require('../functional-http-evidence.cjs');
+const { verifyCanonicalTarget } = require('./canonical-target.cjs');
 
 const localDataDir = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 const localCredentialsDir = path.join(localDataDir, 'TraceFlow', 'qa-access-credentials');
@@ -26,6 +28,7 @@ assertLoopbackEndpoint(apiOrigin, '4001', 'TRACEFLOW_QA_API_ORIGIN');
 const loginUrl = '/api/auth/login';
 const meUrl = '/api/auth/me';
 const usersUrl = '/api/users';
+collectHttp(test, (_request, endpoint) => [loginUrl, meUrl, usersUrl, '/api/auth/logout'].includes(endpoint));
 const globalAdminRoles = new Set(['SUPERADMIN', 'ADMIN_GENERAL', 'ADMIN_GRAL', 'ADMIN']);
 const areaAdminRoles = new Set([
   'ADMIN_EXT', 'ADMIN_EXTRUSION', 'ADMIN_ALM', 'ADMIN_ALMACEN',
@@ -55,13 +58,7 @@ function normalizeAccountArea(user) {
 
 const accounts = loadSyntheticAccounts({ profileFile: credentialsFile, handoffFile: handoffCredentialsFile });
 
-test('QA backend guard authorizes only the disposable target before account tests', async ({ request }) => {
-  const response = await request.get(`${apiOrigin}/api/health/test-target`);
-  expect(response.status()).toBe(200);
-  const body = await response.json();
-  expect(body.message).toBe('Destino desechable verificado');
-  expect(body.data?.verified ?? body.verified).toBe(true);
-});
+test.beforeAll(() => verifyCanonicalTarget(apiOrigin));
 
 for (const account of accounts) {
   test(`synthetic account ${String(account.index).padStart(2, '0')} ${account.role}: real form, RBAC, responsive session, logout`, async ({ page }) => {

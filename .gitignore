@@ -4,7 +4,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Environment & Secrets (Conservar plantillas *.example)
+# Environment, Secrets, Keys & Session States (Conservar plantillas *.example)
 .env
 .env.*
 !.env.example
@@ -13,6 +13,18 @@ yarn-error.log*
 !backend/.env.*.example
 !frontend/.env.example
 !frontend/.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.secret
+*.secrets
+*credentials*.json
+*service-account*.json
+*storageState*.json
+*auth-state*.json
+production-secrets/
 
 # Builds & Bundler Temporary Caches
 dist/
@@ -40,23 +52,33 @@ Thumbs.db
 *.sql
 *.dump
 *.bak
-# Sanitized, scoped Neon UAT temporary-reader procedure; contains no secrets/data.
-!docs/qa/UTA_TEMP_READER.sql
 backend/catalog_dump.json
 backend/seed_check.txt
+
+# Documentation, Client Files & Local Dev Tooling (Local only)
+docs/
+backend/docs/
+output/
+img/
+backend/scripts/
+.agents/
+skills-lock.json
 
 # Temporary Directories, QA Evidence Dumps & Playwright Artifacts
 tmp/
 backend/tmp/
-docs/qa/evidence/
+backend/test-artifacts/
+artifacts/
+test-results/
+playwright-report/
+blob-report/
+coverage/
+screenshots/
 .playwright/
 .playwright-cli/
 .audit-telares/
 recovery_vault/
 readiness_recovery_vault/
-docs/master-data/
-docs/Warehouse/REGISTRO DE ALMACEN LOCALIDADES (1).xlsx
-docs/Warehouse/REGISTRO DE ALMACEN LOCALIDADES (3).xlsx
 
 # Local Ad-Hoc Cleanup & Verification Scripts
 backend/*_cleanup*.js

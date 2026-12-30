@@ -31,6 +31,7 @@ router.patch('/specifications/:id/toggle', areaAdmin, (req, res, next) => globoC
 // WIP Interno y Trazabilidad Operativa
 router.get('/wip-summary', areaView, (req, res, next) => globoController.getWipSummary(req, res, next));
 router.post('/wip/telares-scrap-observations', areaProcess, (req, res, next) => globoController.reportTelaresScrap(req, res, next));
+router.patch('/wip/scrap-logs/:id/weigh', areaProcess, (req, res, next) => globoController.weighScrapLog(req, res, next));
 router.post('/wip/assess-roll', supervisorOrAdmin, (req, res, next) => globoController.assessRollMaterials(req, res, next));
 router.post('/wip/create-odc', supervisorOrAdmin, (req, res, next) => globoController.createOdcForRoll(req, res, next));
 router.post('/wip/verify-scan', areaProcess, (req, res, next) => globoController.verifyScan(req, res, next));

@@ -12,6 +12,11 @@ const getByUuid = async (req, res) => {
   return sendSuccess(res, record);
 };
 
+const getRankings = async (req, res) => {
+  const rankings = await searchService.getActiveRankings();
+  return res.status(200).json({ success: true, data: rankings });
+};
+
 const create = async (req, res) => {
   const record = await crudService.create(req.body);
   const createdCatalogs = record.created_catalogs || [];
@@ -36,6 +41,7 @@ const restore = async (req, res) => {
 module.exports = {
   search,
   getByUuid,
+  getRankings,
   create,
   update,
   remove,

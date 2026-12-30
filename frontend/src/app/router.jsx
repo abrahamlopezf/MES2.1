@@ -47,7 +47,7 @@ import { ExtrusionWipInventoryPage } from '../modules/extrusion/presentation/pag
 import ExtrusionScrapControlPage from '../modules/extrusion/presentation/pages/ExtrusionScrapControlPage';
 import ExtrusionShiftPage from '../modules/extrusion/presentation/pages/ExtrusionShiftPage';
 import ExtrusionReportsPage from '../modules/extrusion/presentation/pages/ExtrusionReportsPage';
-import { SuperAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute } from './SuperAdminRoute';
+import { SuperAdminRoute, UsersManagementRoute, ExtrusionRoute, TelaresRoute, WarehouseRoute, GloboRoute, LaminadoRoute, CorteRoute, PlantSyncRoute } from './SuperAdminRoute';
 import AdminAlmRoute from './AdminAlmRoute';
 import PermissionRoute from './PermissionRoute';
 import QrBatchManagerRoute from './QrBatchManagerRoute';
@@ -60,11 +60,14 @@ import TelaresCatalogPage from '../modules/telares/presentation/pages/TelaresCat
 import TelaresOperatorsPage from '../modules/telares/presentation/pages/TelaresOperatorsPage';
 import TelaresDashboard from '../modules/telares/presentation/pages/TelaresDashboard';
 import TelaresScrapControlPage from '../modules/telares/presentation/pages/TelaresScrapControlPage';
+import PlantInitialSyncPage from '../modules/plantSync/presentation/pages/PlantInitialSyncPage';
 import GloboCatalogPage from '../modules/globo/pages/GloboCatalogPage';
 import GloboWipPage from '../modules/globo/pages/GloboWipPage';
 import LaminadoCatalogPage from '../modules/laminado/pages/LaminadoCatalogPage';
 import LaminadoWipPage from '../modules/laminado/pages/LaminadoWipPage';
 import CorteLaminadoOrdersPage from '../modules/corte/pages/CorteLaminadoOrdersPage';
+import CorteCatalogsPage from '../modules/corte/pages/CorteCatalogsPage';
+import CorteStationPage from '../modules/corte/pages/CorteStationPage';
 
 // Warehouse
 import { ReceptionProvider } from '../modules/reception/ReceptionProvider';
@@ -459,8 +462,20 @@ export const router = createBrowserRouter([
             element: <CorteRoute><CorteLaminadoOrdersPage /></CorteRoute>
           },
           {
+            path: '/corte/catalogos',
+            element: <CorteRoute><CorteCatalogsPage /></CorteRoute>
+          },
+          {
+            path: '/corte/estacion',
+            element: <CorteRoute><CorteStationPage /></CorteRoute>
+          },
+          {
             path: '/viajero',
             element: <Navigate to="/production/viajero-tracker" replace />
+          },
+          {
+            path: '/plant-sync',
+            element: <PlantSyncRoute><PlantInitialSyncPage /></PlantSyncRoute>
           },
           // Warehouse
           {

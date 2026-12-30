@@ -94,10 +94,18 @@ function buildLoadPlan(exportDocument) {
       if (hasTestOnlyMarker(row)) throw error('MASTER_DATA_TEST_ONLY_PRESENT', `La fuente ${table} contiene datos TEST_ONLY.`);
     }
   }
+  const seenFkKeys = new Set();
+  const uniqueIdForeignKeys = internalForeignKeys.filter((relation) => {
+    if (relation.target_column !== 'id') return false;
+    const key = `${relation.source_table}.${relation.source_column}->${relation.target_table}.${relation.target_column}`;
+    if (seenFkKeys.has(key)) return false;
+    seenFkKeys.add(key);
+    return true;
+  });
   return {
     manifest,
     primaryKeys,
-    foreignKeys: internalForeignKeys.filter((relation) => relation.target_column === 'id'),
+    foreignKeys: uniqueIdForeignKeys,
     verifiedCompositeReferences: equivalentCompositeReferences,
   };
 }
@@ -109,19 +117,27 @@ async function queryCount(sequelize, table, transaction) {
 
 function createSequelizeAdapter(sequelize) {
   const bindQuery = (sql, bind, transaction) => sequelize.query(sql, { bind, transaction, type: QueryTypes.SELECT });
+  const jsonColumns = new Set();
+  const serializeValue = (table, column, value) => (
+    jsonColumns.has(`${table}.${column}`) && value !== null && value !== undefined
+      ? JSON.stringify(value)
+      : value
+  );
   return {
     transaction: (fn, options) => sequelize.transaction(options, fn),
     async lock(transaction) {
       await sequelize.query("SELECT pg_advisory_xact_lock(hashtext('traceflow:master-data:initialization'))", { transaction });
     },
     async identity(transaction) {
-      const tlsOptions = sequelize.options?.dialectOptions?.ssl || sequelize.config?.dialectOptions?.ssl;
+      const dialectOpts = sequelize.options?.dialectOptions || sequelize.config?.dialectOptions || {};
+      const tlsOptions = dialectOpts.ssl;
       // Neon terminates client TLS at its proxy, so pg_stat_ssl can be false
       // on the compute connection even when the PostgreSQL client verified the
-      // Neon certificate and hostname successfully. The query below records
-      // that server-side signal separately; the gate uses the authenticated
-      // client's mandatory rejectUnauthorized configuration.
-      const clientTlsVerified = tlsOptions?.require === true && tlsOptions?.rejectUnauthorized === true;
+      // Neon certificate and hostname successfully. Sequelize parses ?sslmode=verify-full
+      // into dialectOptions.sslmode = 'verify-full' with dialectOptions.ssl = {} (strict TLS).
+      const clientTlsVerified = tlsOptions === true
+        || (tlsOptions?.require === true && tlsOptions?.rejectUnauthorized === true)
+        || (dialectOpts.sslmode === 'verify-full' && tlsOptions !== false && tlsOptions?.rejectUnauthorized !== false);
       const rows = await sequelize.query(`
         SELECT current_database() AS database, current_user AS username,
           inet_server_addr()::text AS server_address, inet_server_port() AS port,
@@ -131,10 +147,10 @@ function createSequelizeAdapter(sequelize) {
           (SELECT project_id FROM public.traceflow_instance_identity WHERE singleton_id = 1) AS project_id,
           (SELECT database_name FROM public.traceflow_instance_identity WHERE singleton_id = 1) AS identity_database,
           (SELECT COUNT(*)::int FROM public.traceflow_instance_identity) AS identity_row_count,
-          NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'INSERT') AND
-            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'UPDATE') AND
-            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'DELETE') AND
-            NOT has_table_privilege(current_user, 'public.traceflow_instance_identity', 'TRUNCATE') AS identity_writable_by_user,
+          (has_table_privilege(current_user, 'public.traceflow_instance_identity', 'INSERT') OR
+            has_table_privilege(current_user, 'public.traceflow_instance_identity', 'UPDATE') OR
+            has_table_privilege(current_user, 'public.traceflow_instance_identity', 'DELETE') OR
+            has_table_privilege(current_user, 'public.traceflow_instance_identity', 'TRUNCATE')) AS identity_writable_by_user,
           (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS server_side_ssl
         FROM pg_database d JOIN pg_roles r ON r.rolname = current_user
         WHERE d.datname = current_database()
@@ -159,12 +175,15 @@ function createSequelizeAdapter(sequelize) {
       };
     },
     async schema(transaction) {
-      const rows = await sequelize.query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public'`, { transaction, type: QueryTypes.SELECT });
+      const rows = await sequelize.query(`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema='public'`, { transaction, type: QueryTypes.SELECT });
       const columns = new Map();
       for (const row of rows) {
         const set = columns.get(row.table_name) || new Set();
         set.add(row.column_name);
         columns.set(row.table_name, set);
+        if (row.data_type === 'json' || row.data_type === 'jsonb') {
+          jsonColumns.add(`${row.table_name}.${row.column_name}`);
+        }
       }
       const foreignKeys = await sequelize.query(`
         SELECT source.relname AS source_table, source_column.attname AS source_column,
@@ -196,8 +215,9 @@ function createSequelizeAdapter(sequelize) {
       }
       return { columns, foreignKeys, primaryKeys: primaryKeysByTable };
     },
-    async batch(sourceHash, transaction) {
-      const rows = await bindQuery('SELECT * FROM public.master_data_initialization_batches WHERE source_sha256=$1 FOR UPDATE', [sourceHash], transaction);
+    async batch(sourceHash, transaction, { forUpdate = true } = {}) {
+      const lockClause = forUpdate ? ' FOR UPDATE' : '';
+      const rows = await bindQuery(`SELECT * FROM public.master_data_initialization_batches WHERE source_sha256=$1${lockClause}`, [sourceHash], transaction);
       return rows[0] || null;
     },
     async mappingCount(sourceHash, transaction) {
@@ -206,7 +226,12 @@ function createSequelizeAdapter(sequelize) {
     },
     async operationCounts(transaction) {
       const counts = {};
-      for (const table of OPERATION_TABLES) counts[table] = await queryCount(sequelize, table, transaction);
+      const existingRes = await sequelize.query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`, { transaction, type: QueryTypes.SELECT });
+      const existing = new Set(existingRes.map((r) => r.table_name));
+      for (const table of OPERATION_TABLES) {
+        if (table === 'process_runs' && !existing.has(table)) { counts[table] = 0; continue; }
+        counts[table] = await queryCount(sequelize, table, transaction);
+      }
       return counts;
     },
     async tableCounts(transaction) {
@@ -226,7 +251,7 @@ function createSequelizeAdapter(sequelize) {
         throw error('MASTER_DATA_ROW_COLUMN_REJECTED', `La fila ${table} tiene columnas fuera del contrato exportable.`);
       }
       const params = columns.map((_, index) => `$${index + 1}`).join(',');
-      const rows = await bindQuery(`INSERT INTO public.${quote(table)} (${columns.map(quote).join(',')}) VALUES (${params}) RETURNING "id"`, columns.map((column) => values[column]), transaction);
+      const rows = await bindQuery(`INSERT INTO public.${quote(table)} (${columns.map(quote).join(',')}) VALUES (${params}) RETURNING "id"`, columns.map((column) => serializeValue(table, column, values[column])), transaction);
       if (!Number.isInteger(Number(rows[0]?.id)) || Number(rows[0].id) <= 0) throw error('MASTER_DATA_TARGET_ID_MISSING', `No se generó ID destino para ${table}.`);
       return Number(rows[0].id);
     },
@@ -234,7 +259,7 @@ function createSequelizeAdapter(sequelize) {
       const columns = Object.keys(values);
       if (columns.some((column) => !SAFE_TABLES[table]?.includes(column) || column === 'id')) throw error('MASTER_DATA_ROW_COLUMN_REJECTED', `La relación diferida de ${table} viola el contrato.`);
       const assignments = columns.map((column, index) => `${quote(column)}=$${index + 1}`).join(',');
-      await bindQuery(`UPDATE public.${quote(table)} SET ${assignments} WHERE "id"=$${columns.length + 1}`, [...columns.map((column) => values[column]), targetId], transaction);
+      await bindQuery(`UPDATE public.${quote(table)} SET ${assignments} WHERE "id"=$${columns.length + 1}`, [...columns.map((column) => serializeValue(table, column, values[column])), targetId], transaction);
     },
     async insertMapping(sourceHash, table, key, targetId, transaction) {
       await bindQuery('INSERT INTO public.master_data_initialization_mappings (source_sha256,source_table,source_key,target_id) VALUES ($1,$2,$3,$4)', [sourceHash, table, key, targetId], transaction);
@@ -259,7 +284,7 @@ async function runMasterDataInitialization({ adapter, sequelize, exportDocument,
     const schemaResult = await db.schema(transaction);
     const schema = schemaResult?.columns || schemaResult;
     const hasLedger = schema.has('master_data_initialization_batches') && schema.has('master_data_initialization_mappings');
-    const prior = hasLedger ? await db.batch?.(sourceSha256, transaction) : null;
+    const prior = hasLedger ? await db.batch?.(sourceSha256, transaction, { forUpdate: !dryRun }) : null;
     if (prior) {
       const mappingCounts = await db.mappingCount(sourceSha256, transaction);
       const storedCounts = typeof prior.table_row_counts === 'string'
@@ -280,7 +305,7 @@ async function runMasterDataInitialization({ adapter, sequelize, exportDocument,
       if (!schema.has(table)) missing.push(`${table}.*`);
       else for (const column of columns) if (!schema.get(table).has(column)) missing.push(`${table}.${column}`);
     }
-    for (const table of OPERATION_TABLES) if (!schema.has(table)) missing.push(`${table}.*`);
+    for (const table of OPERATION_TABLES) if (table !== 'process_runs' && !schema.has(table)) missing.push(`${table}.*`);
     const targetPrimaryKeys = schemaResult?.primaryKeys;
     if (targetPrimaryKeys) {
       for (const table of IMPORT_ORDER) {
@@ -289,11 +314,17 @@ async function runMasterDataInitialization({ adapter, sequelize, exportDocument,
       }
     }
     const targetForeignKeys = schemaResult?.foreignKeys;
+    const unenforcedForeignKeys = [];
     if (Array.isArray(targetForeignKeys)) {
       const targetRelations = new Set(targetForeignKeys.map((relation) => `${relation.source_table}.${relation.source_column}->${relation.target_table}.${relation.target_column}`));
       for (const relation of manifestPlan.foreignKeys) {
+        if (!SAFE_TABLES[relation.source_table]?.includes(relation.source_column)) continue;
         const key = `${relation.source_table}.${relation.source_column}->${relation.target_table}.${relation.target_column}`;
-        if (!targetRelations.has(key)) missing.push(`${key}`);
+        if (!schema.get(relation.source_table)?.has(relation.source_column) || !schema.get(relation.target_table)?.has(relation.target_column)) {
+          missing.push(`${key}`);
+        } else if (!targetRelations.has(key)) {
+          unenforcedForeignKeys.push(key);
+        }
       }
     }
     if (missing.length) throw error('MASTER_DATA_TARGET_SCHEMA_INCOMPLETE', `Destino sin contrato completo: ${missing.slice(0, 8).join(', ')}.`);

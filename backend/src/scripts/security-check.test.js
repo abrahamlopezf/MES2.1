@@ -28,3 +28,29 @@ test('security scanner still detects an embedded password assignment', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('security scanner detects private keys and platform tokens', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'traceflow-security-check-'));
+  try {
+    const pemHeader = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+    const ghToken = ['ghp_', 'A1b2C3d4E5f6G7h8I9j0K1l2'].join('');
+    const rndToken = ['rnd_', 'A1b2C3d4E5f6G7h8I9j0K1l2'].join('');
+    fs.writeFileSync(
+      path.join(root, 'leaks.txt'),
+      `${pemHeader}\n${ghToken}\n${rndToken}\n`,
+      'utf8',
+    );
+
+    const result = runSecurityScan(root);
+    assert.deepEqual(
+      result.findings.map(({ file, line, ruleId }) => ({ file, line, ruleId })),
+      [
+        { file: 'leaks.txt', line: 1, ruleId: 'PRIVATE_KEY_MATERIAL' },
+        { file: 'leaks.txt', line: 2, ruleId: 'GITHUB_TOKEN_LITERAL' },
+        { file: 'leaks.txt', line: 3, ruleId: 'RENDER_API_KEY_LITERAL' },
+      ],
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

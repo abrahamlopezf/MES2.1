@@ -444,3 +444,38 @@ test('finishLoomRun permite recuperación manual de una corrida del día anterio
     models.Loom.findByPk = prevFindLoom;
   }
 });
+
+test('calculateBomPtiDemand usa peso real o fórmula oficial cuando una ficha activa no tiene g/m configurado', () => {
+  const bomNoGm = {
+    code: 'BOM-TEL-7.2-TUB',
+    is_provisional: false,
+    fabric_type: 'TUBULAR',
+    ounces_yd2: 7.2,
+    weight_conversion_width_m: 1.0,
+    weight_conversion_factor: 2,
+    items: [
+      { id: 1, role: 'URDIMBRE', pti_product_id: 16, ratio_percentage: null, consumption_g_per_m: null, ptiProduct: { id: 16, code: 'PTI-CINTA-016' } },
+      { id: 2, role: 'TRAMA', pti_product_id: 21, ratio_percentage: null, consumption_g_per_m: null, ptiProduct: { id: 21, code: 'PTI-CINTA-021' } },
+    ],
+  };
+
+  // Con peso real capturado (100 kg), reparte equitativamente (50 / 50 kg)
+  const fromRealWeight = telaresService.calculateBomPtiDemand(bomNoGm, 200, 100);
+  assert.equal(fromRealWeight.length, 2);
+  assert.equal(fromRealWeight[0].requiredKg, 50);
+  assert.equal(fromRealWeight[1].requiredKg, 50);
+
+  // Sin peso real, usa la fórmula oficial de tela: (1.0 * 100 * 2) * (33.9 * 7.2) / 1000 = 48.816 kg -> 24.408 c/u
+  const fromFormula = telaresService.calculateBomPtiDemand(bomNoGm, 100, null);
+  assert.equal(Number((fromFormula[0].requiredKg + fromFormula[1].requiredKg).toFixed(3)), 48.816);
+
+  // Sin peso real ni parámetros de fórmula de tela, falla cerrado
+  const bomNoBasis = { code: 'BOM-BAN-2.0-4500', is_provisional: false, items: [{ id: 3, role: 'URDIMBRE', pti_product_id: 1, consumption_g_per_m: null }] };
+  assert.throws(
+    () => telaresService.calculateBomPtiDemand(bomNoBasis, 80, null),
+    (err) => err.statusCode === 409 && err.code === 'BOM_PTI_CONSUMPTION_REQUIRED',
+  );
+  // Con peso real capturado en Banda (1 PTI), asigna 100% al único PTI
+  const bandaReal = telaresService.calculateBomPtiDemand(bomNoBasis, 80, 18.5);
+  assert.equal(bandaReal[0].requiredKg, 18.5);
+});

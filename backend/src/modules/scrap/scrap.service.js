@@ -13,6 +13,109 @@ const {
 const { Op } = require('sequelize');
 
 class ScrapService {
+    async createContainer({ code, name, container_type, capacity, unit, area_id }) {
+        return ScrapContainer.create({
+            code,
+            name,
+            container_type,
+            capacity,
+            unit,
+            area_id,
+            status: 'AVAILABLE',
+            is_active: true,
+        });
+    }
+
+    async listContainers({ status, scrap_catalog_id } = {}) {
+        const where = {};
+        if (status) where.status = status;
+        if (scrap_catalog_id) where.scrap_catalog_id = scrap_catalog_id;
+
+        return ScrapContainer.findAll({
+            where,
+            include: [
+                { model: ScrapCatalog, as: 'scrap_type', attributes: ['id', 'name', 'code'] },
+                { model: StorageRack, as: 'rack', attributes: ['id', 'name', 'code'] }
+            ],
+            order: [['id', 'DESC']]
+        });
+    }
+
+    async getContainer(id) {
+        return ScrapContainer.findByPk(id, {
+            include: [
+                { model: ScrapCatalog, as: 'scrap_type', attributes: ['id', 'name', 'code'] },
+                { model: StorageRack, as: 'rack', attributes: ['id', 'name', 'code'] },
+                {
+                    model: ScrapMovement,
+                    as: 'movements',
+                    required: false,
+                }
+            ],
+            order: [[{ model: ScrapMovement, as: 'movements' }, 'id', 'DESC']]
+        });
+    }
+
+    async createMovement({ container_id, quantity, movement_type, process_run_id, traceable_item_id, notes, reference_folio, performed_by }) {
+        const { updateContainerInventory } = require('./services/updateContainerInventory.service');
+        return updateContainerInventory({
+            container_id,
+            quantity,
+            movement_type,
+            process_run_id,
+            traceable_item_id,
+            notes,
+            reference_folio,
+            performed_by
+        });
+    }
+
+    async transferBetweenContainers({ origin_container_id, destination_container_id, quantity, notes, performed_by }) {
+        const trx = await sequelize.transaction();
+        try {
+            const { updateContainerInventory } = require('./services/updateContainerInventory.service');
+            const reference_folio = `TRAN-${Date.now()}`;
+
+            await updateContainerInventory({
+                container_id: origin_container_id,
+                quantity: -quantity,
+                movement_type: 'TRASLADO',
+                reference_folio,
+                notes: notes || 'Traslado parcial al contenedor destino',
+                performed_by,
+                transaction: trx
+            });
+
+            await updateContainerInventory({
+                container_id: destination_container_id,
+                quantity: quantity,
+                movement_type: 'TRASLADO',
+                reference_folio,
+                notes: notes || 'Recepción desde contenedor origen',
+                performed_by,
+                transaction: trx
+            });
+
+            await trx.commit();
+            return {};
+        } catch (error) {
+            await trx.rollback();
+            throw error;
+        }
+    }
+
+    async recycleFromContainer({ container_id, quantity, reference_folio, notes, performed_by }) {
+        const { updateContainerInventory } = require('./services/updateContainerInventory.service');
+        return updateContainerInventory({
+            container_id,
+            quantity: -quantity,
+            movement_type: 'SALIDA_RECICLAJE',
+            reference_folio,
+            notes: notes || 'Salida definitiva a reciclaje',
+            performed_by
+        });
+    }
+
     /**
      * Registrar nuevo scrap generado durante un proceso
      */

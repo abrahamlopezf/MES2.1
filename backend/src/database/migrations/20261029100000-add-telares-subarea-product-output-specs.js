@@ -36,6 +36,10 @@ module.exports = {
         BEGIN
           SELECT id INTO v_area_id FROM areas WHERE code = 'TELARES' LIMIT 1;
           IF v_area_id IS NULL THEN
+            -- Clean production installs load areas/subareas via masterDataInitializationRunner after DDL.
+            IF NOT EXISTS (SELECT 1 FROM areas) THEN
+              RETURN;
+            END IF;
             RAISE EXCEPTION 'No existe el área TELARES para clasificar sus subáreas.';
           END IF;
 
