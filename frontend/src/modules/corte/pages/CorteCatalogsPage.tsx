@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Layers, Package, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Layers, Package, Plus, RefreshCw, Scissors, ClipboardList, Trash2 } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
-import { corteApi, type BigBagModel, type CutPartSpec } from '../../../api/corte.api';
+import axiosClient from '../../../api/axiosClient';
+import { corteApi, type BigBagModel, type CutPartOptionalMaterial, type CutPartSpec } from '../../../api/corte.api';
 
 const PART_CATEGORIES = [
   { value: 'CUERPO', label: 'Cuerpo' },
@@ -25,6 +27,7 @@ const MATERIAL_ROUTES = [
 ];
 
 export default function CorteCatalogsPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'parts' | 'models'>('parts');
 
@@ -36,11 +39,13 @@ export default function CorteCatalogsPage() {
     part_category: 'CUERPO',
     is_universal: false,
     required_material_route: 'CUALQUIERA',
+    destination_area_code: 'CONFECCION',
     width_cm: '',
     length_cm: '',
     tolerance_cm: '1',
     default_bundle_size: '50',
     notes: '',
+    optional_materials: [] as CutPartOptionalMaterial[],
   });
 
   // BigBag Model BOM form state
@@ -63,6 +68,17 @@ export default function CorteCatalogsPage() {
     queryKey: ['corte-bigbag-models'],
     queryFn: () => corteApi.listBigBagModels(true),
   });
+  const areasQuery = useQuery({
+    queryKey: ['corte-active-areas'],
+    queryFn: async () => (await axiosClient.get('/areas')).data?.data ?? [],
+  });
+  const warehouseMaterialsQuery = useQuery({
+    queryKey: ['corte-warehouse-materials-catalog'],
+    queryFn: async () => (await axiosClient.get('/materials', { params: { page: 1, pageSize: 250, status: 'ACTIVE' } })).data?.data ?? [],
+  });
+
+  const activeAreas: Array<{ id: number; code: string; name: string }> = Array.isArray(areasQuery.data) ? areasQuery.data : [];
+  const warehouseMaterials: Array<{ id: number; internal_code: string; name: string; base_unit?: { code?: string; name?: string } }> = Array.isArray(warehouseMaterialsQuery.data) ? warehouseMaterialsQuery.data : [];
 
   const savePartMutation = useMutation({
     mutationFn: async () => {
@@ -72,6 +88,14 @@ export default function CorteCatalogsPage() {
         part_category: partForm.part_category,
         is_universal: partForm.is_universal,
         required_material_route: partForm.required_material_route,
+        destination_area_code: partForm.destination_area_code || 'CONFECCION',
+        optional_materials: partForm.optional_materials.map((m) => ({
+          material_id: Number(m.material_id),
+          material_name: m.material_name || warehouseMaterials.find((wm) => wm.id === Number(m.material_id))?.name || null,
+          quantity_per_bundle: Number(m.quantity_per_bundle),
+          unit: m.unit || 'KG',
+          notes: m.notes || null,
+        })),
         width_cm: partForm.width_cm ? Number(partForm.width_cm) : null,
         length_cm: partForm.length_cm ? Number(partForm.length_cm) : null,
         tolerance_cm: partForm.tolerance_cm ? Number(partForm.tolerance_cm) : null,
@@ -85,12 +109,31 @@ export default function CorteCatalogsPage() {
       setEditingPartId(null);
       setPartForm({
         code: '', name: '', part_category: 'CUERPO', is_universal: false,
-        required_material_route: 'CUALQUIERA', width_cm: '', length_cm: '',
-        tolerance_cm: '1', default_bundle_size: '50', notes: '',
+        required_material_route: 'CUALQUIERA', destination_area_code: 'CONFECCION',
+        width_cm: '', length_cm: '', tolerance_cm: '1', default_bundle_size: '50',
+        notes: '', optional_materials: [],
       });
       queryClient.invalidateQueries({ queryKey: ['corte-cut-parts'] });
     },
     onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || 'Error al guardar pieza.'),
+  });
+
+  const togglePartMutation = useMutation({
+    mutationFn: (id: number) => corteApi.toggleCutPart(id),
+    onSuccess: () => {
+      toast.success('Estado de pieza actualizado.');
+      queryClient.invalidateQueries({ queryKey: ['corte-cut-parts'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || 'No se pudo cambiar estado.'),
+  });
+
+  const toggleModelMutation = useMutation({
+    mutationFn: (id: number) => corteApi.toggleBigBagModel(id),
+    onSuccess: () => {
+      toast.success('Estado del modelo BigBag actualizado.');
+      queryClient.invalidateQueries({ queryKey: ['corte-bigbag-models'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || 'No se pudo cambiar estado.'),
   });
 
   const saveModelMutation = useMutation({
@@ -126,12 +169,29 @@ export default function CorteCatalogsPage() {
       part_category: p.part_category,
       is_universal: p.is_universal,
       required_material_route: p.required_material_route,
+      destination_area_code: p.destination_area_code || 'CONFECCION',
       width_cm: p.width_cm != null ? String(p.width_cm) : '',
       length_cm: p.length_cm != null ? String(p.length_cm) : '',
       tolerance_cm: p.tolerance_cm != null ? String(p.tolerance_cm) : '',
       default_bundle_size: String(p.default_bundle_size || 50),
       notes: p.notes || '',
+      optional_materials: Array.isArray(p.optional_materials) ? p.optional_materials : [],
     });
+  };
+
+  const addOptionalMaterialRow = () => {
+    const first = warehouseMaterials.find((wm) => !partForm.optional_materials.some((row) => row.material_id === wm.id));
+    if (!first) {
+      toast.error('No hay más materiales activos disponibles en Almacén.');
+      return;
+    }
+    setPartForm((prev) => ({
+      ...prev,
+      optional_materials: [
+        ...prev.optional_materials,
+        { material_id: first.id, material_name: first.name, quantity_per_bundle: 1, unit: first.base_unit?.code || 'KG', notes: '' },
+      ],
+    }));
   };
 
   const startEditModel = (m: BigBagModel) => {
@@ -171,13 +231,21 @@ export default function CorteCatalogsPage() {
             Administra piezas reutilizables/universales de Corte y arma las recetas (BOM) de modelos BigBag de Confección.
           </p>
         </div>
-        <Button
-          variant="outline"
-          className="min-h-11"
-          onClick={() => { partsQuery.refetch(); modelsQuery.refetch(); }}
-        >
-          <RefreshCw className="mr-2 h-4 w-4" />Actualizar
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" className="min-h-11" onClick={() => navigate('/corte/estacion')}>
+            <Scissors className="mr-2 h-4 w-4" />Estación de Corte
+          </Button>
+          <Button variant="outline" className="min-h-11" onClick={() => navigate('/corte/laminado-orders')}>
+            <ClipboardList className="mr-2 h-4 w-4" />Órdenes a Laminado / Liner
+          </Button>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={() => { partsQuery.refetch(); modelsQuery.refetch(); }}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" />Actualizar
+          </Button>
+        </div>
       </header>
 
       <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Catálogos de Corte">
@@ -277,6 +345,24 @@ export default function CorteCatalogsPage() {
                   <Input type="number" min="1" value={partForm.default_bundle_size} onChange={(e) => setPartForm({ ...partForm, default_bundle_size: e.target.value })} className="mt-1 min-h-11" />
                 </label>
               </div>
+              <label className="block text-sm font-semibold">
+                Área destino siguiente (Editable)
+                <select
+                  value={partForm.destination_area_code}
+                  onChange={(e) => setPartForm({ ...partForm, destination_area_code: e.target.value })}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="CONFECCION">Confección (Estándar)</option>
+                  <option value="VENTA">Venta Directa</option>
+                  {activeAreas
+                    .filter((a) => !['CONFECCION', 'VENTA'].includes(String(a.code || '').toUpperCase()))
+                    .map((a) => (
+                      <option key={a.id} value={String(a.code || '').toUpperCase()}>
+                        {a.name} ({a.code})
+                      </option>
+                    ))}
+                </select>
+              </label>
               <label className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-950">
                 <input
                   type="checkbox"
@@ -285,6 +371,71 @@ export default function CorteCatalogsPage() {
                 />
                 Pieza Universal / Reutilizable (se puede cortar para stock libre)
               </label>
+              <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-3 dark:border-purple-900/60 dark:bg-purple-950/20">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase text-purple-700 dark:text-purple-300">
+                    Insumos de Almacén (Opcional · solo si esta pieza los requiere)
+                  </span>
+                  <Button type="button" size="sm" variant="outline" className="min-h-9" onClick={addOptionalMaterialRow}>
+                    <Plus className="mr-1 h-3.5 w-3.5" />Insumo
+                  </Button>
+                </div>
+                {partForm.optional_materials.length === 0 ? (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Sin insumos adicionales de Almacén (usa únicamente rollo de tela/liner).
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {partForm.optional_materials.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-[minmax(0,1fr)_82px_40px] items-center gap-2">
+                        <select
+                          value={row.material_id}
+                          onChange={(e) => {
+                            const mat = warehouseMaterials.find((wm) => wm.id === Number(e.target.value));
+                            const next = [...partForm.optional_materials];
+                            next[idx] = {
+                              ...next[idx],
+                              material_id: Number(e.target.value),
+                              material_name: mat?.name || null,
+                              unit: mat?.base_unit?.code || next[idx].unit || 'KG',
+                            };
+                            setPartForm({ ...partForm, optional_materials: next });
+                          }}
+                          className="min-h-10 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        >
+                          {warehouseMaterials.map((wm) => (
+                            <option key={wm.id} value={wm.id}>
+                              {wm.internal_code} · {wm.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={row.quantity_per_bundle}
+                          onChange={(e) => {
+                            const next = [...partForm.optional_materials];
+                            next[idx] = { ...next[idx], quantity_per_bundle: Number(e.target.value) };
+                            setPartForm({ ...partForm, optional_materials: next });
+                          }}
+                          className="min-h-10 text-xs font-mono"
+                          title="Cantidad por atado"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-10 px-2 text-rose-600"
+                          onClick={() => setPartForm({ ...partForm, optional_materials: partForm.optional_materials.filter((_, i) => i !== idx) })}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="flex gap-2 pt-2">
                 <Button type="submit" className="min-h-11 flex-1" disabled={savePartMutation.isPending}>
                   {savePartMutation.isPending ? 'Guardando…' : editingPartId ? 'Actualizar Pieza' : 'Guardar Pieza'}
@@ -330,13 +481,31 @@ export default function CorteCatalogsPage() {
                           </div>
                           <span className="text-xs text-slate-600 dark:text-slate-400">{p.name}</span>
                         </td>
-                        <td className="p-3 text-xs">{p.part_category} · {p.required_material_route}</td>
+                        <td className="p-3 text-xs">
+                          <div>{p.part_category} · {p.required_material_route}</div>
+                          <div className="text-slate-500">
+                            Destino: <strong>{p.destination_area_code || 'CONFECCION'}</strong>
+                            {(p.optional_materials?.length || 0) > 0 ? ` · ${p.optional_materials?.length} insumo(s) Alm.` : ''}
+                          </div>
+                        </td>
                         <td className="p-3 font-mono text-xs">{p.width_cm ?? '—'} × {p.length_cm ?? '—'} cm</td>
                         <td className="p-3 font-mono text-xs">{p.default_bundle_size} pzas</td>
                         <td className="p-3">
-                          <Button type="button" size="sm" variant="outline" className="min-h-10" onClick={() => startEditPart(p)}>
-                            Editar
-                          </Button>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button type="button" size="sm" variant="outline" className="min-h-10" onClick={() => startEditPart(p)}>
+                              Editar
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="min-h-10"
+                              disabled={togglePartMutation.isPending}
+                              onClick={() => togglePartMutation.mutate(p.id)}
+                            >
+                              {p.is_active ? 'Desactivar' : 'Activar'}
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -478,9 +647,21 @@ export default function CorteCatalogsPage() {
                           {m.capacity_kg ? `${m.capacity_kg} kg` : 'Sin cap.'} · {m.dimensions_label || 'Sin medidas'}
                         </p>
                       </div>
-                      <Button type="button" size="sm" variant="outline" className="min-h-10" onClick={() => startEditModel(m)}>
-                        Editar BOM
-                      </Button>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button type="button" size="sm" variant="outline" className="min-h-10" onClick={() => startEditModel(m)}>
+                          Editar BOM
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-10"
+                          disabled={toggleModelMutation.isPending}
+                          onClick={() => toggleModelMutation.mutate(m.id)}
+                        >
+                          {m.is_active ? 'Desactivar' : 'Activar'}
+                        </Button>
+                      </div>
                     </div>
                     {m.parts.length > 0 && (
                       <ul className="mt-3 flex flex-wrap gap-2">

@@ -67,6 +67,9 @@ class CorteController {
   async updateCutPart(req, res, next) {
     try { res.json({ success: true, data: await catalogService.saveCutPart(req.body, req.user.id, req.params.id) }); } catch (error) { next(error); }
   }
+  async toggleCutPart(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.toggleCutPart(req.params.id, req.user.id) }); } catch (error) { next(error); }
+  }
   async listBigBagModels(req, res, next) {
     try { res.json({ success: true, data: await catalogService.listBigBagModels({ includeInactive: req.query.include_inactive === 'true' }) }); } catch (error) { next(error); }
   }
@@ -75,6 +78,25 @@ class CorteController {
   }
   async updateBigBagModel(req, res, next) {
     try { res.json({ success: true, data: await catalogService.saveBigBagModel(req.body, req.user.id, req.params.id) }); } catch (error) { next(error); }
+  }
+  async toggleBigBagModel(req, res, next) {
+    try { res.json({ success: true, data: await catalogService.toggleBigBagModel(req.params.id, req.user.id) }); } catch (error) { next(error); }
+  }
+  async warehouseWip(req, res, next) {
+    try { res.json({ success: true, data: await service.getWarehouseWip() }); } catch (error) { next(error); }
+  }
+  async createCorteOdc(req, res, next) {
+    try {
+      res.status(201).json({
+        success: true,
+        data: await service.createCorteOdc({
+          items: req.body.items,
+          userId: req.user.id,
+          notes: req.body.notes,
+          cutPartCode: req.body.cut_part_code || null,
+        }),
+      });
+    } catch (error) { next(error); }
   }
   async listBundles(req, res, next) {
     try { res.json({ success: true, data: await bundleService.listBundles({ limit: req.query.limit, status: req.query.status }) }); } catch (error) { next(error); }

@@ -1,17 +1,25 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { AlertTriangle, PackageCheck, QrCode, RefreshCw, Scissors } from 'lucide-react';
+import { AlertTriangle, ClipboardList, Layers, Package, PackageCheck, Plus, QrCode, RefreshCw, Scissors, Trash2 } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { QrScannerButton } from '../../../shared/components/scan/QrScannerButton';
 import { AreaScrapControlPanel } from '../../../shared/components/wip/AreaScrapControlPanel';
+import axiosClient from '../../../api/axiosClient';
 import { corteApi } from '../../../api/corte.api';
 
 export default function CorteStationPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'receive' | 'cut' | 'scrap'>('receive');
+  const [activeTab, setActiveTab] = useState<'receive' | 'cut' | 'odc' | 'scrap'>('receive');
   const [directQr, setDirectQr] = useState('');
+
+  // Optional Warehouse ODC request state
+  const [odcPartId, setOdcPartId] = useState('');
+  const [odcItems, setOdcItems] = useState<Array<{ material_id: string; quantity: string }>>([]);
+  const [odcNotes, setOdcNotes] = useState('');
 
   // Bundle cutting form
   const [sourceRollId, setSourceRollId] = useState<string>('');
@@ -46,6 +54,36 @@ export default function CorteStationPage() {
     queryKey: ['corte-scrap-summary'],
     queryFn: corteApi.getScrapSummary,
     enabled: activeTab === 'scrap',
+  });
+  const warehouseWipQuery = useQuery({
+    queryKey: ['corte-warehouse-wip'],
+    queryFn: corteApi.getWarehouseWip,
+    enabled: activeTab === 'odc',
+  });
+  const warehouseMaterialsQuery = useQuery({
+    queryKey: ['corte-odc-materials-catalog'],
+    queryFn: async () => (await axiosClient.get('/materials', { params: { page: 1, pageSize: 250, status: 'ACTIVE' } })).data?.data ?? [],
+    enabled: activeTab === 'odc',
+  });
+  const warehouseMaterials: Array<{ id: number; internal_code: string; name: string; base_unit?: { code?: string } }> =
+    Array.isArray(warehouseMaterialsQuery.data) ? warehouseMaterialsQuery.data : [];
+
+  const createOdcMutation = useMutation({
+    mutationFn: () => corteApi.createCorteOdc({
+      items: odcItems
+        .filter((row) => Number(row.material_id) > 0 && Number(row.quantity) > 0)
+        .map((row) => ({ material_id: Number(row.material_id), quantity: Number(row.quantity) })),
+      notes: odcNotes || undefined,
+      cut_part_code: parts.find((p) => String(p.id) === odcPartId)?.code || null,
+    }),
+    onSuccess: (data) => {
+      toast.success(data?.message || 'ODC creada hacia Almacén.');
+      setOdcItems([]);
+      setOdcNotes('');
+      setOdcPartId('');
+      queryClient.invalidateQueries({ queryKey: ['corte-warehouse-wip'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || 'No se pudo generar la ODC.'),
   });
 
   const directPickupMutation = useMutation({
@@ -103,13 +141,21 @@ export default function CorteStationPage() {
             Recibe rollos directos de Telares, Laminado o Liner/Globo y genera atados trazados con 1 QR por paquete.
           </p>
         </div>
-        <Button
-          variant="outline"
-          className="min-h-11"
-          onClick={() => { wipQuery.refetch(); bundlesQuery.refetch(); }}
-        >
-          <RefreshCw className="mr-2 h-4 w-4" />Actualizar
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" className="min-h-11" onClick={() => navigate('/corte/laminado-orders')}>
+            <ClipboardList className="mr-2 h-4 w-4" />Órdenes a Laminado / Liner
+          </Button>
+          <Button variant="outline" className="min-h-11" onClick={() => navigate('/corte/catalogos')}>
+            <Layers className="mr-2 h-4 w-4" />Catálogos de Corte
+          </Button>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={() => { wipQuery.refetch(); bundlesQuery.refetch(); warehouseWipQuery.refetch(); }}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" />Actualizar
+          </Button>
+        </div>
       </header>
 
       <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Flujo de Corte">
@@ -144,6 +190,20 @@ export default function CorteStationPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'odc'}
+          onClick={() => setActiveTab('odc')}
+          className={`flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-bold ${
+            activeTab === 'odc'
+              ? 'border-purple-600 bg-purple-600 text-white'
+              : 'border-slate-300 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+          }`}
+        >
+          <Package className="h-4 w-4" />
+          3. Insumos / ODC Almacén
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'scrap'}
           onClick={() => setActiveTab('scrap')}
           className={`flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-bold ${
@@ -153,7 +213,7 @@ export default function CorteStationPage() {
           }`}
         >
           <AlertTriangle className="h-4 w-4" />
-          3. Merma / Scrap
+          4. Merma / Scrap
         </button>
       </div>
 
@@ -339,6 +399,176 @@ export default function CorteStationPage() {
                 ))}
               </div>
             )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'odc' && (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,460px)_minmax(0,1fr)]">
+          <section className="rounded-2xl border border-purple-200 bg-white p-5 shadow-sm dark:border-purple-900/60 dark:bg-slate-900">
+            <h2 className="text-lg font-bold">Solicitar Material a Almacén (ODC de Corte)</h2>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+              Úsalo solo cuando ciertas piezas requieran insumos adicionales de Almacén (cintas, hilos, etiquetas, empaques, etc.).
+            </p>
+            <div className="mt-4 space-y-3">
+              <label className="block text-sm font-semibold">
+                Precargar insumos de una Pieza (opcional)
+                <select
+                  value={odcPartId}
+                  onChange={(e) => {
+                    setOdcPartId(e.target.value);
+                    const spec = parts.find((p) => String(p.id) === e.target.value);
+                    if (spec?.optional_materials?.length) {
+                      setOdcItems(spec.optional_materials.map((m) => ({
+                        material_id: String(m.material_id),
+                        quantity: String(m.quantity_per_bundle),
+                      })));
+                    }
+                  }}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="">Selección manual de materiales…</option>
+                  {parts.filter((p) => (p.optional_materials?.length || 0) > 0).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} · {p.name} ({p.optional_materials?.length} insumo(s))
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">Materiales a solicitar</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-10"
+                  onClick={() => setOdcItems((prev) => [...prev, { material_id: warehouseMaterials[0] ? String(warehouseMaterials[0].id) : '', quantity: '1' }])}
+                >
+                  <Plus className="mr-1 h-4 w-4" />Agregar material
+                </Button>
+              </div>
+
+              {odcItems.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-600 dark:border-slate-700 dark:text-slate-400">
+                  Agrega uno o más materiales de Almacén para generar la Orden de Consumo (ODC).
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {odcItems.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-[minmax(0,1fr)_96px_44px] items-center gap-2">
+                      <select
+                        value={row.material_id}
+                        onChange={(e) => {
+                          const next = [...odcItems];
+                          next[idx] = { ...next[idx], material_id: e.target.value };
+                          setOdcItems(next);
+                        }}
+                        className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="">Selecciona material…</option>
+                        {warehouseMaterials.map((wm) => (
+                          <option key={wm.id} value={wm.id}>
+                            {wm.internal_code} · {wm.name} ({wm.base_unit?.code || 'KG'})
+                          </option>
+                        ))}
+                      </select>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={row.quantity}
+                        onChange={(e) => {
+                          const next = [...odcItems];
+                          next[idx] = { ...next[idx], quantity: e.target.value };
+                          setOdcItems(next);
+                        }}
+                        className="min-h-11 font-mono text-xs"
+                        placeholder="Cant."
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11 px-2 text-rose-600"
+                        onClick={() => setOdcItems((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <label className="block text-sm font-semibold">
+                Notas de la solicitud (opcional)
+                <Input
+                  value={odcNotes}
+                  onChange={(e) => setOdcNotes(e.target.value)}
+                  placeholder="Ej. Insumo para lote de válvulas turno 2"
+                  className="mt-1 min-h-11"
+                />
+              </label>
+
+              <Button
+                type="button"
+                className="min-h-12 w-full bg-purple-600 text-white hover:bg-purple-700"
+                disabled={odcItems.length === 0 || createOdcMutation.isPending}
+                onClick={() => createOdcMutation.mutate()}
+              >
+                {createOdcMutation.isPending ? 'Generando ODC…' : 'Enviar ODC a Almacén'}
+              </Button>
+            </div>
+          </section>
+
+          <section className="space-y-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <h2 className="mb-3 text-lg font-bold">Insumos de Almacén en Piso de Corte</h2>
+              {(warehouseWipQuery.data?.warehouse_materials || []).length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
+                  No hay insumos de Almacén en WIP de Corte actualmente.
+                </p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(warehouseWipQuery.data?.warehouse_materials || []).map((item) => (
+                    <article key={item.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                      <p className="font-semibold text-sm">{item.name}</p>
+                      <p className="text-xs font-mono text-slate-500">{item.internal_code || '—'} · QR: {item.qr_code || '—'}</p>
+                      <p className="mt-1 font-mono text-sm font-bold text-purple-700 dark:text-purple-300">
+                        {item.quantity_current} {item.unit}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <h2 className="mb-3 text-lg font-bold">ODCs Recientes de Corte a Almacén</h2>
+              {(warehouseWipQuery.data?.recent_odcs || []).length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
+                  Aún no hay ODCs generadas desde Corte.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {(warehouseWipQuery.data?.recent_odcs || []).map((ord) => (
+                    <article key={ord.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="font-mono text-sm text-purple-700 dark:text-purple-300">{ord.order_number}</strong>
+                        <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                          {ord.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{ord.notes || 'Solicitud de Corte'}</p>
+                      <ul className="mt-1 text-xs text-slate-700 dark:text-slate-300">
+                        {ord.items.map((it) => (
+                          <li key={it.id}>• {it.material_name}: <strong>{it.quantity_requested}</strong> (surtido: {it.quantity_delivered})</li>
+                        ))}
+                      </ul>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         </div>
       )}

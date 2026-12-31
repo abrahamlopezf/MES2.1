@@ -205,13 +205,25 @@ const createRole = async (payload, currentUser) => {
       throwHttpError('Solo un administrador global o administrador de área puede crear roles.', 403);
     }
 
-    const templateRole = await Role.findByPk(payload.template_role_id, {
-      include: roleInclude,
-      transaction,
-    });
-    const areaId = Number(payload.area_id);
-    if (!templateRole || !canCreateRoleFromTemplate(currentUser?.role, templateRole, areaId)) {
-      throwHttpError('El perfil seleccionado no pertenece a un área que puedas administrar.', 403);
+    const isScopedAreaAdmin = AuthorizationService.isAreaAdminRole(currentUser?.role);
+    const hasAreaId = payload.area_id !== undefined && payload.area_id !== null && payload.area_id !== '';
+    const areaId = hasAreaId ? Number(payload.area_id) : null;
+    const hasTemplate = payload.template_role_id !== undefined && payload.template_role_id !== null && payload.template_role_id !== '';
+
+    let templateRole = null;
+    if (hasTemplate) {
+      templateRole = await Role.findByPk(payload.template_role_id, {
+        include: roleInclude,
+        transaction,
+      });
+    }
+
+    if (isScopedAreaAdmin) {
+      if (!areaId || !templateRole || !canCreateRoleFromTemplate(currentUser?.role, templateRole, areaId)) {
+        throwHttpError('El perfil seleccionado no pertenece a un área que puedas administrar.', 403);
+      }
+    } else if (hasTemplate && (!templateRole || (areaId && !canCreateRoleFromTemplate(currentUser?.role, templateRole, areaId)))) {
+      throwHttpError('El perfil base seleccionado no es válido para el área elegida.', 400);
     }
 
     const normalizedCode = payload.code.trim().toUpperCase();
@@ -223,8 +235,15 @@ const createRole = async (payload, currentUser) => {
     await validateUniqueRoleCode(normalizedCode, null, transaction);
 
     const permissions = await validatePermissionIds(payload.permission_ids, transaction);
-    const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
-    assertPermissionsBelongToArea(permissions, areaId, areas);
+    if (isScopedAreaAdmin) {
+      const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
+      assertPermissionsBelongToArea(permissions, areaId, areas);
+    }
+
+    const actorLevel = Number(currentUser?.role?.level || 100);
+    const resolvedLevel = templateRole
+      ? templateRole.level
+      : Math.min(Number(payload.level) || 50, Math.max(1, actorLevel - 1));
 
     const role = await Role.create(
       {
@@ -234,8 +253,8 @@ const createRole = async (payload, currentUser) => {
         is_system: false,
         is_active: payload.is_active ?? true,
         area_id: areaId,
-        subarea_id: templateRole.subarea_id,
-        level: templateRole.level,
+        subarea_id: templateRole ? templateRole.subarea_id : null,
+        level: resolvedLevel,
       },
       {
         transaction,
@@ -254,7 +273,8 @@ const createRole = async (payload, currentUser) => {
 
 const updateRole = async (roleId, payload, currentUser) => {
   const isScopedAreaAdmin = AuthorizationService.isAreaAdminRole(currentUser?.role);
-  if (!isSuperadmin(currentUser) && !isScopedAreaAdmin) {
+  const isGlobalAdmin = isSuperadmin(currentUser) || isAdmin(currentUser);
+  if (!isGlobalAdmin && !isScopedAreaAdmin) {
     throwHttpError('No tienes permisos para administrar roles.', 403);
   }
 
@@ -285,8 +305,10 @@ const updateRole = async (roleId, payload, currentUser) => {
 
     if (payload.permission_ids) {
       const permissions = await validatePermissionIds(payload.permission_ids, transaction);
-      const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
-      assertPermissionsBelongToArea(permissions, role.area_id, areas);
+      if (isScopedAreaAdmin) {
+        const areas = await Area.findAll({ attributes: ['id', 'code', 'name'], transaction });
+        assertPermissionsBelongToArea(permissions, role.area_id, areas);
+      }
 
       await role.setPermissions(permissions, {
         transaction,
@@ -300,7 +322,7 @@ const updateRole = async (roleId, payload, currentUser) => {
 };
 
 const deleteRole = async (roleId, currentUser) => {
-  if (!isSuperadmin(currentUser)) {
+  if (!isSuperadmin(currentUser) && !isAdmin(currentUser)) {
     throwHttpError('No tienes permisos para administrar roles.', 403);
   }
 

@@ -11,6 +11,8 @@ module.exports = (sequelize, DataTypes) => sequelize.define('CutPartSpec', {
   length_cm: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
   tolerance_cm: { type: DataTypes.DECIMAL(6, 2), allowNull: true },
   default_bundle_size: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 50 },
+  destination_area_code: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'CONFECCION' },
+  optional_materials: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
   notes: { type: DataTypes.TEXT, allowNull: true },
   is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
