@@ -34,13 +34,11 @@ const createRoleSchema = Joi.object({
 
   is_active: Joi.boolean().optional(),
 
-  area_id: Joi.number().integer().positive().required().messages({
-    'any.required': 'Selecciona el área del nuevo rol.',
-  }),
+  area_id: Joi.number().integer().positive().allow(null).optional(),
 
-  template_role_id: Joi.number().integer().positive().required().messages({
-    'any.required': 'Selecciona el nivel o perfil base del nuevo rol.',
-  }),
+  template_role_id: Joi.number().integer().positive().allow(null).optional(),
+
+  level: Joi.number().integer().min(1).max(99).optional(),
 
   permission_ids: permissionIdsSchema.required().messages({
     'any.required': 'Debes asignar permisos al rol.',

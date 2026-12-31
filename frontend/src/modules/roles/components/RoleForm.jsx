@@ -102,8 +102,9 @@ const RoleForm = ({
     && Number(item.area_id) === selectedAreaId);
   const areaTemplates = templates.filter((item) => Number(item.area_id) === selectedAreaId);
   const isAreaScoped = isAreaAdminUser(currentUser);
-  const availablePermissions = permissions
-    .filter((permission) => (permission.area_ids || []).includes(selectedAreaId));
+  const availablePermissions = isAreaScoped
+    ? permissions.filter((permission) => (permission.area_ids || []).includes(selectedAreaId))
+    : permissions;
 
   useEffect(() => {
     setFormData({
@@ -121,7 +122,14 @@ const RoleForm = ({
     const { name, value, type, checked } = event.target;
 
     setFormData((currentData) => {
-      if (name === 'area_id') return { ...currentData, area_id: value, template_role_id: '', permission_ids: [] };
+      if (name === 'area_id') {
+        return {
+          ...currentData,
+          area_id: value,
+          template_role_id: '',
+          permission_ids: isAreaScoped ? [] : currentData.permission_ids,
+        };
+      }
       return { ...currentData, [name]: type === 'checkbox' ? checked : value };
     });
   };
@@ -151,8 +159,8 @@ const RoleForm = ({
 
     if (!isEdit) {
       payload.code = formData.code.trim().toUpperCase();
-      payload.area_id = Number(formData.area_id);
-      payload.template_role_id = Number(formData.template_role_id);
+      payload.area_id = formData.area_id ? Number(formData.area_id) : null;
+      payload.template_role_id = formData.template_role_id ? Number(formData.template_role_id) : null;
     }
 
     onSubmit(payload);
@@ -232,20 +240,20 @@ const RoleForm = ({
             {!isEdit && (
               <>
                 <label className="flex flex-col gap-1.5 md:col-span-2">
-                  <span className="text-sm font-semibold text-foreground">Área del rol</span>
-                  <select name="area_id" value={formData.area_id} onChange={handleChange} required disabled={isAreaScoped} className="h-11 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground disabled:opacity-70">
-                    <option value="">Selecciona un área</option>
+                  <span className="text-sm font-semibold text-foreground">Área del rol {isAreaScoped ? '*' : '(opcional)'}</span>
+                  <select name="area_id" value={formData.area_id} onChange={handleChange} required={isAreaScoped} disabled={isAreaScoped} className="h-11 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground disabled:opacity-70">
+                    <option value="">{isAreaScoped ? 'Selecciona un área' : 'Global / Multi-área (cualquier permiso)'}</option>
                     {areas.map((area) => <option key={area.id} value={area.id}>{area.name} ({area.code})</option>)}
                   </select>
                   {isAreaScoped && <span className="text-xs text-muted-foreground">Tu rol solo permite crear perfiles para tu área.</span>}
                 </label>
                 <label className="flex flex-col gap-1.5 md:col-span-2">
-                  <span className="text-sm font-semibold text-foreground">Nivel o perfil base</span>
-                  <select name="template_role_id" value={formData.template_role_id} onChange={handleChange} required disabled={!selectedAreaId} className="h-11 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground disabled:opacity-70">
-                    <option value="">Selecciona un perfil para heredar el nivel</option>
-                    {areaTemplates.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.code})</option>)}
+                  <span className="text-sm font-semibold text-foreground">Nivel o perfil base {isAreaScoped ? '*' : '(opcional)'}</span>
+                  <select name="template_role_id" value={formData.template_role_id} onChange={handleChange} required={isAreaScoped} disabled={isAreaScoped && !selectedAreaId} className="h-11 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground disabled:opacity-70">
+                    <option value="">{isAreaScoped ? 'Selecciona un perfil para heredar el nivel' : 'Personalizado / Libre (sin plantilla)'}</option>
+                    {(selectedAreaId ? areaTemplates : templates).map((template) => <option key={template.id} value={template.id}>{template.name} ({template.code})</option>)}
                   </select>
-                  <span className="text-xs text-muted-foreground">El perfil base fija el nivel y el ámbito. Los permisos se seleccionan libremente entre los disponibles para el área.</span>
+                  <span className="text-xs text-muted-foreground">{isAreaScoped ? 'El perfil base fija el nivel y el ámbito. Los permisos se seleccionan libremente entre los disponibles para el área.' : 'Puedes elegir una plantilla opcional o crear un rol 100% libre con cualquier combinación de permisos.'}</span>
                 </label>
               </>
             )}
@@ -312,7 +320,7 @@ const RoleForm = ({
             </div>
 
             <div className="space-y-4">
-              {!selectedAreaId ? <p className="rounded-lg border border-border bg-secondary/30 p-4 text-sm font-semibold text-muted-foreground">Selecciona primero un área para consultar todos sus permisos disponibles.</p> : Object.entries(permissionGroups).map(([moduleName, modulePermissions]) => (
+              {isAreaScoped && !selectedAreaId ? <p className="rounded-lg border border-border bg-secondary/30 p-4 text-sm font-semibold text-muted-foreground">Selecciona primero un área para consultar todos sus permisos disponibles.</p> : Object.entries(permissionGroups).map(([moduleName, modulePermissions]) => (
                 <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm" key={moduleName}>
                   <div className="bg-secondary/50 px-4 py-3 border-b border-border flex items-center gap-2">
                     <span className="text-xl" aria-hidden="true">{getCategoryIcon(moduleName)}</span>
@@ -354,7 +362,7 @@ const RoleForm = ({
 
             <Button
               type="submit"
-              disabled={formData.permission_ids.length === 0 || isSubmitting || (!isEdit && (!selectedTemplate || !selectedAreaId))}
+              disabled={formData.permission_ids.length === 0 || isSubmitting || (!isEdit && isAreaScoped && (!selectedTemplate || !selectedAreaId))}
               className="font-bold shadow-sm"
             >
               <Save className="w-4 h-4 mr-2" />
